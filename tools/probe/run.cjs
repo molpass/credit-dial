@@ -14,6 +14,10 @@ const SERVERS = {
   runway: 'https://mcp.runwayml.com/mcp',
 };
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
+const INSPECT = {
+  higgsfield: [['transactions', { size: 10 }]],
+  runway: [['whoami', {}]],
+};
 
 async function probeApi(service) {
   const { elevenlabs } = require('../../dist/providers/elevenlabs.js');
@@ -59,6 +63,18 @@ async function probeMcp(service) {
       console.log(`- ${t.name} | readOnlyHint=${t.readOnlyHint} | ${(t.description ?? '').replace(/\s+/g, ' ').slice(0, 110)}`);
     }
   }
+  if (process.argv.includes('--inspect')) {
+    // Read-only tools (readOnlyHint: true in tools/list) whose response shape the app depends on
+    // or was checked for. The names are fixed here; the probe never takes a tool name as input.
+    for (const [name, args] of INSPECT[service]) {
+      const started = Date.now();
+      const result = await session.callTool(name, args);
+      console.log(`[probe] ${name} took ${Date.now() - started} ms`);
+      console.log('[probe] text:');
+      console.log(result.text);
+      console.log('[probe] structured:', JSON.stringify(result.structured, null, 2));
+    }
+  }
   if (process.argv.includes('--balance')) {
     // The probe has no way to call a tool by name: it runs the provider's own query, which calls
     // that provider's balance tool and nothing else. Tools that generate anything spend credits.
@@ -76,6 +92,28 @@ async function probeMcp(service) {
     console.log(result.text);
     console.log('[probe] structured:', JSON.stringify(result.structured, null, 2));
     console.log('[probe] parsed:', JSON.stringify(provider.parse(result)));
+  }
+  if (process.argv.includes('--cycle')) {
+    // The provider's own query for the allowance and reset rhythm (read-only records).
+    const provider = require(`../../dist/providers/${service}.js`)[service];
+    if (!provider.fetchCycle) {
+      console.log('[probe] this provider has no cycle query');
+      return 0;
+    }
+    let calls = 0;
+    const cycle = await provider.fetchCycle({
+      fetch,
+      callTool: (name, args) => {
+        calls += 1;
+        console.log(`[probe] calling ${name} ${JSON.stringify(args)}`);
+        return session.callTool(name, args);
+      },
+    });
+    console.log(`[probe] calls: ${calls}`);
+    console.log('[probe] cycle:', JSON.stringify(cycle));
+    if (cycle) {
+      console.log(`[probe] anchor ${new Date(cycle.anchorAt).toISOString()} period ${cycle.periodMs / 86400000} days`);
+    }
   }
   return 0;
 }

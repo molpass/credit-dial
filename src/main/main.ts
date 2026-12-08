@@ -9,8 +9,10 @@ import { SecretStore } from './secrets';
 const PANEL_WIDTH = 360;
 const SETTINGS_SIZE = { width: 620, height: 460 };
 
-// One data folder for development runs, the probe and the packaged app.
-app.setPath('userData', path.join(app.getPath('appData'), 'credit-dial'));
+// One data folder for development runs, the probe and the packaged app. CREDIT_DIAL_DATA_DIR
+// points a run at another folder, so that checks never touch the user's settings, keys or logins
+// (and never meet the single-instance lock of the user's running app).
+app.setPath('userData', process.env.CREDIT_DIAL_DATA_DIR || path.join(app.getPath('appData'), 'credit-dial'));
 
 let tray: Tray | undefined;
 let panel: BrowserWindow | undefined;
@@ -101,8 +103,9 @@ function togglePanel(): void {
   void engine.refreshAll();
 }
 
-function openSettings(): void {
+function openSettings(tab?: 'services'): void {
   if (settingsWindow) {
+    if (tab) void settingsWindow.loadFile(page('settings.html'), { hash: tab });
     settingsWindow.show();
     settingsWindow.focus();
     return;
@@ -120,7 +123,7 @@ function openSettings(): void {
   });
   settingsWindow.setMenu(null);
   lockDown(settingsWindow);
-  void settingsWindow.loadFile(page('settings.html'));
+  void settingsWindow.loadFile(page('settings.html'), tab ? { hash: tab } : undefined);
   settingsWindow.on('closed', () => {
     settingsWindow = undefined;
   });
@@ -135,7 +138,11 @@ function showAlert(event: AlertEvent): void {
     low: ['nLowTitle', 'nLowBody'],
   };
   const [title, body] = keys[event.kind];
-  const notification = new Notification({ title: t(title, values), body: t(body, values), icon: asset('icon.png') });
+  const text =
+    event.kind === 'low' && event.prepaid
+      ? t('nLowBalanceBody', { amount: event.remaining.toLocaleString(lang(), { style: 'currency', currency: 'USD' }) })
+      : t(body, values);
+  const notification = new Notification({ title: t(title, values), body: text, icon: asset('icon.png') });
   notification.on('click', () => {
     if (!panel?.isVisible()) togglePanel();
   });
@@ -164,15 +171,25 @@ function settingsView(): SettingsView {
   return {
     settings: engine.settings,
     version: app.getVersion(),
-    providers: providers.map((p) => ({
-      id: p.id,
-      name: p.name,
-      authKind: p.auth.kind,
-      manualQuota: !!p.manual,
-      defaultMonthlyQuota: p.manual?.defaultMonthlyQuota,
-      hasSecret: engine.hasSecret(p),
-      keyHelpUrl: p.auth.kind === 'apiKey' ? p.auth.keyHelpUrl : undefined,
-    })),
+    firstRun: engine.firstRun,
+    providers: providers.map((p) => {
+      const { limit, reset } = engine.resolved(p);
+      return {
+        id: p.id,
+        name: p.name,
+        authKind: p.auth.kind,
+        group: p.group,
+        unit: p.unit,
+        manualQuota: p.group === 'subscription',
+        defaultMonthlyQuota: p.manual?.defaultMonthlyQuota,
+        hasSecret: engine.hasSecret(p),
+        keyHelpUrl: p.auth.kind === 'apiKey' ? p.auth.keyHelpUrl : undefined,
+        limit: limit?.value,
+        limitSource: limit?.source,
+        resetAt: reset?.value,
+        resetSource: reset?.source,
+      };
+    }),
   };
 }
 
@@ -180,7 +197,7 @@ function registerIpc(): void {
   ipcMain.handle('strings', () => ({ lang: lang(), strings: stringsFor(lang()) }));
   ipcMain.handle('cards', () => engine.cards());
   ipcMain.handle('refresh', () => engine.refreshAll());
-  ipcMain.handle('openSettings', () => openSettings());
+  ipcMain.handle('openSettings', (_e, tab: unknown) => openSettings(tab === 'services' ? 'services' : undefined));
   ipcMain.handle('quit', () => app.quit());
   ipcMain.handle('getSettings', () => settingsView());
   ipcMain.handle('saveSettings', (_e, raw: unknown) => {
@@ -261,5 +278,7 @@ if (!app.requestSingleInstanceLock()) {
     panel = createPanel();
     void engine.refreshAll();
     if (process.argv.includes('--show')) panel.once('ready-to-show', () => togglePanel());
+    // Nothing is set up yet: start on the list of services.
+    if (engine.firstRun) openSettings('services');
   });
 }

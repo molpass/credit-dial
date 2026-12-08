@@ -2,7 +2,7 @@
 
 A small Windows tray app that shows how many credits are left on your AI subscriptions and when they reset.
 
-It is an unofficial tool. It is not affiliated with, endorsed by, or supported by Higgsfield, Runway, ElevenLabs or Firecrawl.
+**Unofficial.** Credit Dial is not affiliated with, endorsed by, or supported by Higgsfield, Runway, ElevenLabs, Firecrawl or any other service. You sign in with your own account; keys and logins are stored on your computer only. The app calls read-only tools and APIs only.
 
 ![Panel](docs/images/panel.png)
 
@@ -10,26 +10,34 @@ It is an unofficial tool. It is not affiliated with, endorsed by, or supported b
 
 ## Features
 
+- You choose the services to show, and their order. A service appears once it is turned on and has a key or a login.
 - One card per service: plan, remaining amount, share of the monthly allowance left, days until the reset and its date, and the time of the last check.
-- Runway plan credits and purchased credits are shown separately.
+- The monthly allowance and the reset date are filled in automatically where the service allows it. Each card says where its values come from: **service** (reported by the service), **observed** (the app saw the credits come back), **estimated** (computed from the billing period), **typed** (you entered it) or **default**. A value you type always wins.
+- Runway: the big number and the bar are plan credits; purchased credits are shown on their own line.
 - Checks when you open the panel, when you press **Refresh**, and every 30 minutes (configurable, can be turned off).
 - Windows notifications, once per billing cycle:
-  - **Reset soon** — 3 days or less to the reset and 30% or more still unused.
+  - **Reset soon** — 3 days or less to the reset and 30% or more still unused. Not sent while the reset date is unknown.
   - **Plan credits used up** — Runway plan credits are 0 and purchased credits are now being spent.
-  - **Running low** — 10% or less left.
-- English and Korean. Light and dark themes follow Windows.
+  - **Running low** — 10% or less left. Not sent together with "plan credits used up".
+- English and Korean. Light and dark themes follow Windows. No scroll bars: long lists are split into pages.
 - Keys and tokens are encrypted with Windows DPAPI (Electron `safeStorage`) and never leave the main process.
 
 ## Supported services
 
-| Service | How it connects | Reported by the service | You type in |
-|---|---|---|---|
-| Higgsfield | Official MCP server, browser login | Remaining credits, plan | Monthly allowance, reset date, cycle |
-| Runway | Official MCP server, browser login | Plan and purchased credits, plan, monthly allowance of the plan | Reset date (allowance can be overridden) |
-| ElevenLabs | Official API, API key | Remaining characters, allowance, reset time | Nothing |
-| Firecrawl | Official API, API key | Remaining credits, plan credits, end of billing period | Nothing |
+| Service | How it connects | What the app calls (read-only) | Allowance | Reset date |
+|---|---|---|---|---|
+| Higgsfield | Official MCP server `mcp.higgsfield.ai`, browser login | Tools `balance` and `transactions` | From the newest "Subscription" credit grant | Grant time + cycle (30 days unless two regular grants show another gap) |
+| Runway | Official MCP server `mcp.runwayml.com`, browser login | Tool `show_plans_and_credits` | Reported for your plan | Observed when plan credits come back; unknown until then |
+| ElevenLabs | Official API, API key | `GET api.elevenlabs.io/v1/user/subscription` | Reported (includes rolled-over credits) | Reported |
+| Firecrawl | Official API, API key | `GET api.firecrawl.dev/v2/team/credit-usage` | Reported (plan credits) | Estimated: monthly from the start of the billing period; replaced by an observed reset |
 
-Only official APIs and official MCP servers are used. The app calls one read-only balance tool per MCP server and never calls a tool that generates anything.
+Only official APIs and official MCP servers are used. On an MCP server the app calls the tools named above and nothing else; their names are fixed in the code. It never calls a tool that generates or changes anything. Service names are shown as text; no logos are used.
+
+### Not supported, and why
+
+Usage limits of subscription chat and coding assistants (Claude, ChatGPT and Codex, Gemini, Grok, Suno and similar) are out of scope. They have no official API that a user's own key can query, so reading them means reading browser cookies, calling private endpoints, or opening the login files of other apps. Credit Dial does none of these, now or later. Other open-source projects cover that use, for example **Win-CodexBar** and **OpenUsage**.
+
+Prepaid API balances (a dollar balance instead of a monthly allowance) are prepared in the code, but no such service is included yet: a service is added only after its response was checked with a real account. `docs/PROVIDERS.md` lists the candidates whose documentation was checked.
 
 ## Install
 
@@ -41,35 +49,32 @@ Windows 10 and 11 only.
 2. Run it. The app is **not code-signed**, so Windows SmartScreen shows "Windows protected your PC". Click **More info**, then **Run anyway**.
 3. A dial icon appears in the tray (it may be under the **^** overflow arrow). Click it to open the panel.
 
+Upgrading from 0.1: quit the old app from the tray menu, then run the new installer. Your services, keys and logins are kept.
+
 ## Set up
 
-Open **Settings** from the panel or from the tray icon's right-click menu. Each service has its own tab.
+On the first start the **Services** list opens by itself. Later, open **Settings** from the panel or from the tray icon's right-click menu and choose **Services**.
 
-**Higgsfield, Runway**
+1. Tick the services you use. Use ▲ ▼ to change the order of the cards.
+2. Press **Set up** next to a service.
+   - **Higgsfield, Runway** — press **Log in**. Your browser opens the service's own login page. Approve the connection; the browser shows "Login complete".
+   - **ElevenLabs, Firecrawl** — press **Where to get a key**, create a key, paste it and press **Save key**. An ElevenLabs key needs the **User: Read** permission and nothing else, and starts with `sk_` (the key *ID* in the key list is not the key).
+3. Leave **Monthly credits** and **A reset date** empty to use the automatic values. The text next to each field shows the value in use and its source. Type a value only to correct it.
 
-1. Press **Log in**. Your browser opens the service's own login page.
-2. Approve the connection. The browser shows "Login complete" and the card fills in.
-3. Type in what the service does not report:
-   - Higgsfield: monthly allowance, a past or future reset date, and the cycle. Annual Higgsfield plans reset every 30 days, not on the same day each month.
-   - Runway: a reset date (the day your plan started). The allowance defaults to the one Runway reports for your plan.
-
-**ElevenLabs, Firecrawl**
-
-1. Press **Where to get a key** to open the service's API-key page and create a key. For ElevenLabs the key needs the **User: Read** permission and nothing else; without it the card says the key was rejected.
-2. Paste it into the field and press **Save key**. An ElevenLabs key starts with `sk_`; the key *ID* shown in the key list is not the key.
+Unticking a service asks whether its saved key or login should be deleted too.
 
 ## Limits
 
-- Higgsfield and Runway do not report the reset date, and Higgsfield does not report the monthly allowance. Until you type them in, the card shows the remaining amount only and no "reset soon" alert can fire.
+- Higgsfield: the allowance and reset time come from your transaction list. A grant counts as the subscription's when its name contains "Subscription"; other plans or languages may name it differently. The app looks at the newest 500 transactions at most. If nothing is found the card says "Reset date unknown" and you can type the values.
+- Runway does not report the billing day. The reset date stays unknown until the app, while running, sees plan credits return to 90% or more of the allowance (two checks at most 48 hours apart), or until you type it. A date you type is taken as 00:00 UTC.
 - Runway does not issue a refresh token. The login lasts about 30 days; after that the card says "Login required".
-- Runway publishes the reset day but not the time. The app assumes 00:00 UTC.
-- ElevenLabs rolls unused credits over (up to twice the monthly allowance), so its "reset soon" alert is off by default.
-- On an annual Firecrawl plan the API reports the end of the yearly billing period, so the card shows that date.
+- Firecrawl: the monthly date on a yearly plan is an estimate based on Firecrawl's billing documentation. Buying credits can look like a reset to the observation.
+- ElevenLabs rolls unused credits over (up to twice the monthly allowance), so its allowance includes them and its "reset soon" alert is off by default.
 - No auto-update, no code signing, no macOS or Linux build.
 
 ## Where data is stored
 
-`%APPDATA%\credit-dial\` — `settings.json` (settings), `state.json` (last values), `secrets.json` (keys and tokens, encrypted for your Windows account). Deleting the folder resets the app.
+`%APPDATA%\credit-dial\` — `settings.json` (settings), `state.json` (last values and what the app observed), `secrets.json` (keys and tokens, encrypted for your Windows account). Deleting the folder resets the app.
 
 ## Build from source
 
@@ -91,25 +96,37 @@ MIT
 
 # 한국어
 
-AI 서비스 구독의 잔여 크레딧과 초기화일을 보여 주는 윈도우 트레이 앱입니다. 비공식 도구이며 Higgsfield · Runway · ElevenLabs · Firecrawl과 제휴 관계가 없습니다.
+AI 서비스 구독의 잔여 크레딧과 초기화일을 보여 주는 윈도우 트레이 앱입니다.
+
+비공식 앱입니다. Higgsfield · Runway · ElevenLabs · Firecrawl을 비롯한 어느 서비스 회사와도 제휴 관계가 없습니다. 사용자는 자기 계정으로 로그인하고, 키와 로그인 정보는 사용자의 컴퓨터에만 저장됩니다. 앱은 조회 전용 도구와 API만 호출합니다.
 
 ## 기능
 
+- 표시할 서비스와 카드 순서를 사용자가 정합니다. 사용으로 설정했고 키 또는 로그인이 준비된 서비스만 패널에 나옵니다.
 - 서비스마다 카드 하나: 요금제, 잔여량, 월 제공량 대비 잔여 비율, 초기화까지 남은 일수와 날짜, 마지막 조회 시각.
-- Runway는 요금제 크레딧과 구매 크레딧을 따로 표시합니다.
+- 월 제공량과 초기화일은 서비스가 허용하는 범위에서 자동으로 채웁니다. 카드에 값의 출처를 표시합니다: 서비스 제공 · 관측(앱이 크레딧이 다시 채워진 것을 확인함) · 추정(결제 기간에서 계산함) · 직접 입력 · 기본값. 직접 입력한 값이 항상 우선합니다.
+- Runway는 큰 숫자와 막대가 요금제 크레딧 기준이고, 구매 크레딧은 따로 표시합니다.
 - 패널을 열 때, "새로 고침"을 누를 때, 그리고 30분마다 조회합니다(주기를 바꾸거나 끌 수 있습니다).
-- 윈도우 알림(결제 주기마다 한 번): 초기화 임박(3일 이하 남았고 30% 이상 남음) · 요금제 크레딧 소진(Runway) · 잔여 부족(10% 이하).
-- 영어와 한국어. 밝은 테마와 어두운 테마는 윈도우 설정을 따릅니다.
+- 윈도우 알림(결제 주기마다 한 번): 초기화 임박(3일 이하 남았고 30% 이상 남음 · 초기화일을 모르면 보내지 않음) · 요금제 크레딧 소진(Runway) · 잔여 부족(10% 이하 · "요금제 크레딧 소진"과 함께 보내지 않음).
+- 영어와 한국어. 밝은 테마와 어두운 테마는 윈도우 설정을 따릅니다. 스크롤 막대가 없고, 긴 목록은 페이지로 나눕니다.
 - 키와 토큰은 윈도우 DPAPI(Electron `safeStorage`)로 암호화해 저장합니다.
 
 ## 지원 서비스
 
-| 서비스 | 연결 방법 | 서비스가 알려 주는 값 | 직접 입력하는 값 |
-|---|---|---|---|
-| Higgsfield | 공식 MCP 서버 · 브라우저 로그인 | 잔여 크레딧 · 요금제 | 월 제공량 · 초기화 기준일 · 주기 |
-| Runway | 공식 MCP 서버 · 브라우저 로그인 | 요금제 크레딧 · 구매 크레딧 · 요금제 · 요금제의 월 제공량 | 초기화 기준일(월 제공량은 바꿔 적을 수 있음) |
-| ElevenLabs | 공식 API · API 키 | 잔여 글자 수 · 제공량 · 초기화 시각 | 없음 |
-| Firecrawl | 공식 API · API 키 | 잔여 크레딧 · 요금제 크레딧 · 결제 기간의 끝 | 없음 |
+| 서비스 | 연결 방법 | 앱이 호출하는 것(조회 전용) | 월 제공량 | 초기화일 |
+|---|---|---|---|---|
+| Higgsfield | 공식 MCP 서버 `mcp.higgsfield.ai` · 브라우저 로그인 | 도구 `balance` · `transactions` | 가장 최근의 구독 크레딧 지급 기록 | 지급 시각 + 주기(지급 기록 2개의 간격이 정상 주기가 아니면 30일) |
+| Runway | 공식 MCP 서버 `mcp.runwayml.com` · 브라우저 로그인 | 도구 `show_plans_and_credits` | 요금제의 월 제공량(서비스 제공) | 요금제 크레딧이 다시 채워지는 것을 관측 · 그 전에는 미상 |
+| ElevenLabs | 공식 API · API 키 | `GET api.elevenlabs.io/v1/user/subscription` | 서비스 제공(이월분 포함) | 서비스 제공 |
+| Firecrawl | 공식 API · API 키 | `GET api.firecrawl.dev/v2/team/credit-usage` | 서비스 제공(요금제 크레딧) | 추정: 결제 기간 시작일부터 매달 · 관측 값이 있으면 관측 값 |
+
+공식 API와 공식 MCP 서버만 씁니다. MCP 서버에서는 위 표의 도구만 호출하고, 도구 이름은 코드에 고정돼 있습니다. 무엇을 만들거나 바꾸는 도구는 호출하지 않습니다. 서비스 이름은 글자로만 표시하고 로고는 쓰지 않습니다.
+
+### 지원하지 않는 서비스와 이유
+
+구독형 대화 · 코딩 서비스(Claude · ChatGPT와 Codex · Gemini · Grok · Suno 등)의 사용 한도는 범위 밖입니다. 사용자의 키로 조회할 수 있는 공식 API가 없어서, 읽으려면 브라우저 쿠키를 읽거나 비공개 API를 호출하거나 다른 앱의 로그인 파일을 열어야 합니다. Credit Dial은 지금도 앞으로도 이런 방식을 쓰지 않습니다. 그 용도에는 Win-CodexBar · OpenUsage 같은 다른 오픈소스가 있습니다.
+
+선불 API 잔액(월 제공량이 아니라 금액 잔액)은 코드에 준비돼 있지만 아직 포함된 서비스가 없습니다. 실제 계정의 응답으로 확인한 서비스만 넣습니다. 문서로 확인한 후보는 `docs/PROVIDERS.md`에 있습니다.
 
 ## 설치
 
@@ -119,22 +136,29 @@ AI 서비스 구독의 잔여 크레딧과 초기화일을 보여 주는 윈도�
 2. 실행합니다. 코드 서명이 없어 윈도우 SmartScreen이 "Windows의 PC 보호" 경고를 보여 줍니다. "추가 정보"를 누른 뒤 "실행"을 누릅니다.
 3. 트레이에 다이얼 모양 아이콘이 생깁니다(숨겨진 아이콘 표시 "^" 안에 있을 수 있습니다). 아이콘을 누르면 패널이 열립니다.
 
+버전 0.1에서 올릴 때: 트레이 메뉴에서 이전 앱을 끝낸 뒤 새 설치 파일을 실행합니다. 서비스 · 키 · 로그인은 그대로 유지됩니다.
+
 ## 설정
 
-패널의 "설정" 또는 트레이 아이콘의 오른쪽 버튼 메뉴에서 엽니다.
+처음 실행하면 "서비스" 목록이 열립니다. 그 뒤에는 패널의 "설정" 또는 트레이 아이콘의 오른쪽 버튼 메뉴에서 "서비스"를 엽니다.
 
-- Higgsfield · Runway: "로그인"을 누르면 브라우저에 해당 서비스의 로그인 화면이 열립니다. 승인하면 카드에 값이 나옵니다. 그다음 월 제공량과 초기화 기준일을 입력합니다. Higgsfield 연간 요금제는 매달 같은 날이 아니라 30일마다 초기화합니다.
-- ElevenLabs · Firecrawl: "키 발급 페이지"에서 키를 만들어 붙여 넣고 "키 저장"을 누릅니다. ElevenLabs 키는 `sk_`로 시작합니다. 키 목록에 보이는 키 ID는 키가 아닙니다. ElevenLabs 키에는 "User: Read" 권한이 있어야 합니다(다른 권한은 필요 없습니다).
+1. 쓰는 서비스를 선택합니다. ▲ ▼로 카드 순서를 바꿉니다.
+2. 서비스 옆의 "설정"을 누릅니다.
+   - Higgsfield · Runway: "로그인"을 누르면 브라우저에 해당 서비스의 로그인 화면이 열립니다. 승인하면 카드에 값이 나옵니다.
+   - ElevenLabs · Firecrawl: "키 발급 페이지"에서 키를 만들어 붙여 넣고 "키 저장"을 누릅니다. ElevenLabs 키에는 "User: Read" 권한만 있으면 되고, 키는 `sk_`로 시작합니다(키 목록에 보이는 키 ID는 키가 아닙니다).
+3. "월 제공량"과 "초기화 기준일"은 비워 두면 자동 값을 씁니다. 입력란 옆에 현재 쓰는 값과 출처가 나옵니다. 값이 틀릴 때만 입력합니다.
+
+서비스 선택을 해제하면 저장된 키 또는 로그인 정보도 삭제할지 묻습니다.
 
 ## 한계
 
-- Higgsfield와 Runway는 초기화일을 알려 주지 않고, Higgsfield는 월 제공량도 알려 주지 않습니다. 입력하기 전에는 잔여량만 표시합니다.
+- Higgsfield: 월 제공량과 초기화 시각은 거래 내역에서 얻습니다. 이름에 "Subscription"이 들어간 지급 기록을 구독 지급으로 봅니다. 요금제나 언어에 따라 이름이 다를 수 있습니다. 최근 거래 500건까지만 찾습니다. 찾지 못하면 카드에 "초기화일 미상"이 나오고 값을 직접 입력할 수 있습니다.
+- Runway는 결제 기준일을 알려 주지 않습니다. 앱이 실행 중일 때 요금제 크레딧이 월 제공량의 90% 이상으로 다시 채워지는 것을 확인하거나(두 조회의 간격 48시간 이하) 날짜를 직접 입력하기 전에는 초기화일이 미상입니다. 직접 입력한 날짜는 00:00 UTC로 계산합니다.
 - Runway는 갱신 토큰을 주지 않아 약 30일마다 다시 로그인해야 합니다.
-- Runway의 초기화 시각은 공개돼 있지 않아 00:00 UTC로 가정합니다.
-- ElevenLabs는 쓰지 않은 크레딧을 이월하므로 "초기화 임박" 알림이 기본으로 꺼져 있습니다.
-- Firecrawl 연간 요금제에서는 API가 연간 결제 기간의 끝을 알려 주므로 카드에 그 날짜가 나옵니다.
+- Firecrawl 연간 요금제의 월 단위 날짜는 Firecrawl 결제 문서에 근거한 추정입니다. 크레딧을 구매하면 관측이 초기화로 잘못 볼 수 있습니다.
+- ElevenLabs는 쓰지 않은 크레딧을 이월하므로(월 제공량의 2배까지) 제공량에 이월분이 포함되고 "초기화 임박" 알림이 기본으로 꺼져 있습니다.
 - 자동 업데이트, 코드 서명, macOS · 리눅스 버전은 없습니다.
 
 ## 데이터 위치
 
-`%APPDATA%\credit-dial\`에 설정(`settings.json`), 마지막 값(`state.json`), 암호화한 키와 토큰(`secrets.json`)을 둡니다. 이 폴더를 지우면 앱이 처음 상태로 돌아갑니다.
+`%APPDATA%\credit-dial\`에 설정(`settings.json`), 마지막 값과 관측 값(`state.json`), 암호화한 키와 토큰(`secrets.json`)을 둡니다. 이 폴더를 지우면 앱이 처음 상태로 돌아갑니다.

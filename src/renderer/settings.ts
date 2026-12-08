@@ -1,12 +1,21 @@
 import type { Api, ProviderSetupView, Settings, SettingsView } from '../shared/types';
+import { movedOrder, pageOf, sourceLabel } from './format.js';
 
 const api = (window as unknown as { creditDial: Api }).creditDial;
+const REPO_URL = 'https://github.com/molpass/credit-dial';
+/** Services per page of the list, so that the list never needs a scroll bar. */
+const SERVICES_PER_PAGE = 6;
 
+let lang = 'en';
 let s: Record<string, string> = {};
 let view: SettingsView;
-/** Edited copy. It is sent to the main process only when Save is pressed. */
+/** Edited copy. The service list saves it at once; the other tabs when Save is pressed. */
 let draft: Settings;
+/** 'general', 'alerts', 'services', 'about', or the id of the service being set up. */
 let tab = 'general';
+let servicePage = 0;
+/** Service that was just turned off and still has a key or login: ask whether to delete it. */
+let askRemove: string | undefined;
 
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
 const fmt = (template: string, values: Record<string, string | number>) =>
@@ -32,6 +41,12 @@ function field(label: string, control: HTMLElement): HTMLElement {
   return row;
 }
 
+function inline(...nodes: HTMLElement[]): HTMLElement {
+  const box = el('span', { className: 'inline' });
+  box.append(...nodes);
+  return box;
+}
+
 function checkbox(checked: boolean, onChange: (v: boolean) => void): HTMLInputElement {
   const input = el('input', { type: 'checkbox', checked });
   input.addEventListener('change', () => onChange(input.checked));
@@ -39,7 +54,7 @@ function checkbox(checked: boolean, onChange: (v: boolean) => void): HTMLInputEl
 }
 
 function numberInput(value: number | undefined, min: number, max: number, onChange: (v: number | undefined) => void) {
-  const input = el('input', { type: 'number', min: String(min), max: String(max), value: value === undefined ? '' : String(value) });
+  const input = el('input', { type: 'number', min: String(min), max: String(max), step: 'any', value: value === undefined ? '' : String(value) });
   input.addEventListener('input', () => {
     const n = input.valueAsNumber;
     onChange(Number.isFinite(n) ? n : undefined);
@@ -91,9 +106,33 @@ function alertFields(): HTMLElement[] {
   ];
 }
 
+function aboutFields(): HTMLElement[] {
+  const link = el('button', { type: 'button', textContent: s.sourceCode });
+  link.addEventListener('click', () => void api.openExternal(REPO_URL));
+  return [
+    ...[s.about1, s.about2, s.about3, s.about4].map((text) => el('p', { className: 'note', textContent: text })),
+    el('p', { className: 'note', textContent: fmt(s.version, { v: view.version }) }),
+    link,
+  ];
+}
+
 async function reloadView(): Promise<void> {
   view = await api.getSettings();
   draw();
+}
+
+/** Saves the whole draft now. Used where a change should not wait for the Save button. */
+async function saveNow(): Promise<void> {
+  await api.saveSettings(draft);
+  status(s.saved);
+  await reloadView();
+}
+
+/** A key or login was just stored for a service: show it without a second step. */
+async function afterSecretStored(id: string): Promise<void> {
+  if (draft.providers[id].enabled) return reloadView();
+  draft.providers[id].enabled = true;
+  await saveNow();
 }
 
 function keyField(p: ProviderSetupView): HTMLElement[] {
@@ -104,13 +143,10 @@ function keyField(p: ProviderSetupView): HTMLElement[] {
     const ok = await api.setApiKey(p.id, input.value);
     input.value = '';
     status(ok ? s.saved : s.errBadKey);
-    await reloadView();
+    if (ok) await afterSecretStored(p.id);
   });
-  const entry = el('span', { className: 'inline' });
-  entry.append(input, save);
 
-  const state = el('span', { className: 'inline' });
-  state.append(el('span', { textContent: p.hasSecret ? s.apiKeySaved : s.apiKeyNone }));
+  const state = inline(el('span', { textContent: p.hasSecret ? s.apiKeySaved : s.apiKeyNone }));
   if (p.hasSecret) {
     const remove = el('button', { type: 'button', textContent: s.removeKey });
     remove.addEventListener('click', async () => {
@@ -124,19 +160,18 @@ function keyField(p: ProviderSetupView): HTMLElement[] {
     help.addEventListener('click', () => void api.openExternal(p.keyHelpUrl!));
     state.append(help);
   }
-  return [field(s.apiKey, state), field('', entry)];
+  return [field(s.apiKey, state), field('', inline(input, save))];
 }
 
 function loginField(p: ProviderSetupView): HTMLElement {
-  const box = el('span', { className: 'inline' });
-  box.append(el('span', { textContent: p.hasSecret ? s.loggedIn : s.loggedOut }));
   const login = el('button', { type: 'button', textContent: s.login });
   login.addEventListener('click', async () => {
     login.disabled = true;
     status(s.loginWaiting);
     const result = await api.login(p.id);
     status(result.ok ? s.loggedIn : fmt(s.loginFailed, { e: result.error ?? '' }));
-    await reloadView();
+    if (result.ok) await afterSecretStored(p.id);
+    else await reloadView();
   });
   const logout = el('button', { type: 'button', textContent: s.logout, disabled: !p.hasSecret });
   logout.addEventListener('click', async () => {
@@ -144,32 +179,118 @@ function loginField(p: ProviderSetupView): HTMLElement {
     status(s.loggedOut);
     await reloadView();
   });
-  box.append(login, logout);
-  return field(s.account, box);
+  return field(s.account, inline(el('span', { textContent: p.hasSecret ? s.loggedIn : s.loggedOut }), login, logout));
+}
+
+/** The value in use right now and where it comes from, next to the field that can override it. */
+function hint(value: string | undefined, source: ProviderSetupView['limitSource']): HTMLElement {
+  const text = value !== undefined && source ? fmt(s.inUse, { v: value, src: sourceLabel(source, s) }) : s.inUseNone;
+  return el('span', { className: 'hint', textContent: text });
 }
 
 function providerFields(p: ProviderSetupView): HTMLElement[] {
   const ps = draft.providers[p.id];
-  const out = [field(s.enabled, checkbox(ps.enabled, (v) => (ps.enabled = v)))];
+  const back = el('button', { type: 'button', textContent: s.backToServices, id: 'back' });
+  back.addEventListener('click', () => {
+    tab = 'services';
+    draw();
+  });
+  const out: HTMLElement[] = [el('div', { className: 'field' }), field(s.enabled, checkbox(ps.enabled, (v) => (ps.enabled = v)))];
+  out[0].append(back);
   out.push(...(p.authKind === 'apiKey' ? keyField(p) : [loginField(p)]));
-  if (p.manualQuota) {
-    const quota = numberInput(ps.monthlyQuota, 1, 100_000_000, (v) => (ps.monthlyQuota = v));
-    // Empty means "use what the service reports", with this number as the last resort.
-    if (p.defaultMonthlyQuota !== undefined) quota.placeholder = String(p.defaultMonthlyQuota);
-    out.push(field(s.monthlyQuota, quota));
-    const date = el('input', { type: 'date', value: ps.resetAnchor ?? '' });
-    date.addEventListener('input', () => (ps.resetAnchor = date.value || undefined));
-    out.push(field(s.resetAnchor, date));
-    out.push(
-      field(
-        s.resetCycle,
-        select(ps.resetCycle ?? 'monthly', [['monthly', s.cycleMonthly], ['days30', s.cycleDays30]], (v) => {
-          ps.resetCycle = v as 'monthly' | 'days30';
-        }),
-      ),
-    );
+  if (p.group === 'prepaid') {
+    out.push(field(s.lowAmount, numberInput(ps.lowAmount, 0, 1_000_000, (v) => (ps.lowAmount = v))));
+    return out;
   }
+  // Empty fields mean "use what the service reports or what the app observed".
+  const quota = numberInput(ps.monthlyQuota, 1, 100_000_000, (v) => (ps.monthlyQuota = v));
+  out.push(field(s.monthlyQuota, inline(quota, hint(p.limit?.toLocaleString(lang, { maximumFractionDigits: 1 }), p.limitSource))));
+  const date = el('input', { type: 'date', value: ps.resetAnchor ?? '' });
+  date.addEventListener('input', () => (ps.resetAnchor = date.value || undefined));
+  const resetDate =
+    p.resetAt === undefined ? undefined : new Date(p.resetAt).toLocaleDateString(lang, { year: 'numeric', month: 'numeric', day: 'numeric' });
+  out.push(field(s.resetAnchor, inline(date, hint(resetDate, p.resetSource))));
+  out.push(
+    field(
+      s.resetCycle,
+      select(ps.resetCycle ?? 'monthly', [['monthly', s.cycleMonthly], ['days30', s.cycleDays30]], (v) => {
+        ps.resetCycle = v as 'monthly' | 'days30';
+      }),
+    ),
+  );
   out.push(field(s.resetAlertOn, checkbox(ps.resetAlert, (v) => (ps.resetAlert = v))));
+  return out;
+}
+
+function serviceRow(p: ProviderSetupView, index: number, count: number): HTMLElement {
+  const ps = draft.providers[p.id];
+  const row = el('div', { className: 'service' });
+  row.dataset.id = p.id;
+  const box = checkbox(ps.enabled, (v) => {
+    ps.enabled = v;
+    // Turning a service off keeps its key or login unless the user says otherwise.
+    askRemove = !v && p.hasSecret ? p.id : askRemove === p.id ? undefined : askRemove;
+    void saveNow();
+  });
+  box.setAttribute('aria-label', p.name);
+  const name = el('span');
+  name.append(
+    el('span', { className: 'name', textContent: p.name }),
+    ' ',
+    el('span', { className: 'kind', textContent: p.group === 'prepaid' ? s.groupPrepaid : s.groupSubscription }),
+  );
+  const state = el('span', {
+    className: p.hasSecret ? 'state ok' : 'state',
+    textContent: p.hasSecret ? s.ready : p.authKind === 'apiKey' ? s.needKey : s.needLogin,
+  });
+  const move = (delta: -1 | 1, label: string, text: string) => {
+    const button = el('button', { type: 'button', textContent: text, disabled: index + delta < 0 || index + delta >= count });
+    button.setAttribute('aria-label', `${label}: ${p.name}`);
+    button.addEventListener('click', () => {
+      draft.order = movedOrder(draft.order, p.id, delta);
+      void saveNow();
+    });
+    return button;
+  };
+  const setup = el('button', { type: 'button', textContent: s.configure, className: 'setup' });
+  setup.addEventListener('click', () => {
+    tab = p.id;
+    status('');
+    draw();
+  });
+  const tools = el('span', { className: 'tools' });
+  tools.append(move(-1, s.moveUp, '▲'), move(1, s.moveDown, '▼'), setup);
+  row.append(box, name, state, tools);
+  return row;
+}
+
+function removeQuestion(p: ProviderSetupView): HTMLElement {
+  const row = el('div', { className: 'confirm', id: 'confirm' });
+  const answer = (text: string, remove: boolean) => {
+    const button = el('button', { type: 'button', textContent: text });
+    button.addEventListener('click', async () => {
+      askRemove = undefined;
+      if (remove) await api.clearSecret(p.id);
+      await reloadView();
+    });
+    return button;
+  };
+  row.append(el('span', { textContent: fmt(s.removeAsk, { name: p.name }) }), answer(s.removeDelete, true), answer(s.removeKeep, false));
+  return row;
+}
+
+function serviceFields(): HTMLElement[] {
+  const ordered = draft.order
+    .map((id) => view.providers.find((p) => p.id === id))
+    .filter((p): p is ProviderSetupView => p !== undefined);
+  const page = pageOf(ordered, servicePage, SERVICES_PER_PAGE);
+  servicePage = page.index;
+  $('pager').hidden = page.pages <= 1;
+  $('pageLabel').textContent = fmt(s.page, { a: page.index + 1, b: page.pages });
+  const out: HTMLElement[] = [el('p', { className: 'note', textContent: view.firstRun ? s.welcome : s.servicesIntro })];
+  out.push(...page.items.map((p) => serviceRow(p, ordered.indexOf(p), ordered.length)));
+  const asked = view.providers.find((p) => p.id === askRemove && p.hasSecret);
+  if (asked) out.push(removeQuestion(asked));
   return out;
 }
 
@@ -177,38 +298,60 @@ function draw(): void {
   const tabs: [string, string][] = [
     ['general', s.tabGeneral],
     ['alerts', s.tabAlerts],
-    ...view.providers.map((p) => [p.id, p.name] as [string, string]),
+    ['services', s.tabServices],
+    ['about', s.tabAbout],
   ];
+  const provider = view.providers.find((p) => p.id === tab);
   const nav = $('nav');
   nav.replaceChildren();
-  tabs.forEach(([id, label], i) => {
-    if (i === 2) nav.append(el('div', { className: 'sep' }));
+  for (const [id, label] of tabs) {
     const button = el('button', { type: 'button', textContent: label });
     button.setAttribute('role', 'tab');
-    button.setAttribute('aria-selected', String(id === tab));
+    button.setAttribute('aria-selected', String(id === tab || (id === 'services' && !!provider)));
     button.addEventListener('click', () => {
       tab = id;
       status('');
       draw();
     });
     nav.append(button);
-  });
+  }
 
-  const provider = view.providers.find((p) => p.id === tab);
-  $('heading').textContent = tabs.find(([id]) => id === tab)?.[1] ?? '';
-  $('fields').replaceChildren(...(provider ? providerFields(provider) : tab === 'alerts' ? alertFields() : generalFields()));
+  $('pager').hidden = true;
+  $('heading').textContent = provider?.name ?? tabs.find(([id]) => id === tab)?.[1] ?? '';
+  const fields = provider
+    ? providerFields(provider)
+    : tab === 'services'
+      ? serviceFields()
+      : tab === 'alerts'
+        ? alertFields()
+        : tab === 'about'
+          ? aboutFields()
+          : generalFields();
+  $('fields').replaceChildren(...fields);
 }
 
 async function start(): Promise<void> {
-  s = (await api.getStrings()).strings;
+  const res = await api.getStrings();
+  lang = res.lang;
+  s = res.strings;
   view = await api.getSettings();
   draft = structuredClone(view.settings);
+  if (window.location.hash === '#services' || view.firstRun) tab = 'services';
   document.title = `${s.appName} — ${s.settings}`;
   $('save').textContent = s.save;
   $('version').textContent = fmt(s.version, { v: view.version });
   $('save').addEventListener('click', async () => {
     await api.saveSettings(draft);
     status(s.saved);
+    await reloadView();
+  });
+  $('prev').addEventListener('click', () => {
+    servicePage -= 1;
+    draw();
+  });
+  $('next').addEventListener('click', () => {
+    servicePage += 1;
+    draw();
   });
   draw();
 }

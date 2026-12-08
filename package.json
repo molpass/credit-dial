@@ -1,6 +1,6 @@
 {
   "name": "credit-dial",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Windows tray app that shows remaining subscription credits for Higgsfield, Runway, ElevenLabs and Firecrawl.",
   "license": "MIT",
   "author": "molpass",

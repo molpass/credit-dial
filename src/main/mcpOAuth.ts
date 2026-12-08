@@ -196,7 +196,7 @@ export class McpSession {
   }
 
   private newClient(): Client {
-    return new Client({ name: 'credit-dial', version: '0.1.0' });
+    return new Client({ name: 'credit-dial', version: '0.2.0' });
   }
 
   private async withClient<T>(run: (client: Client) => Promise<T>): Promise<T> {

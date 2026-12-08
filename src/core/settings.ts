@@ -3,17 +3,20 @@ import type { Provider } from '../providers/types';
 
 export function defaultProviderSettings(p: Provider): ProviderSettings {
   return {
-    enabled: true,
-    // Only what the user typed is stored. The provider's fallback is applied in effectiveLimit.
+    // The user picks the services to show. Nothing is on until picked.
+    enabled: false,
+    // Only what the user typed is stored. Automatic values are applied in core/cards.
     monthlyQuota: undefined,
     resetAnchor: undefined,
-    resetCycle: p.manual?.defaultCycle,
+    resetCycle: p.group === 'subscription' ? (p.manual?.defaultCycle ?? 'monthly') : undefined,
     resetAlert: p.resetAlertDefault,
+    lowAmount: undefined,
   };
 }
 
 export function defaultSettings(providers: Provider[]): Settings {
   return {
+    schema: 2,
     lang: 'auto',
     refreshMinutes: 30,
     launchAtLogin: false,
@@ -25,6 +28,7 @@ export function defaultSettings(providers: Provider[]): Settings {
       low: true,
       lowPercent: 10,
     },
+    order: providers.map((p) => p.id),
     providers: Object.fromEntries(providers.map((p) => [p.id, defaultProviderSettings(p)])),
   };
 }
@@ -36,17 +40,28 @@ function num(v: unknown, fallback: number, min: number, max: number): number {
 }
 
 const bool = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback);
+const positive = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
 
 /**
  * Builds valid settings from whatever was stored (or sent by the settings window): unknown
  * fields are dropped, missing or invalid ones take defaults, new providers get default entries.
+ *
+ * A file written by version 0.1 has no `schema`. Its services stay as they were (0.1 showed every
+ * service unless it was turned off); services added later start turned off.
  */
 export function normalizeSettings(raw: unknown, providers: Provider[]): Settings {
   const d = defaultSettings(providers);
   if (!isObject(raw)) return d;
+  const fromV1 = raw.schema !== 2;
   const a = isObject(raw.alerts) ? raw.alerts : {};
   const rp = isObject(raw.providers) ? raw.providers : {};
+  const known = new Set(providers.map((p) => p.id));
+  const stored = Array.isArray(raw.order) ? raw.order.filter((id): id is string => typeof id === 'string' && known.has(id)) : [];
+  const order = [...new Set(stored)];
+  for (const id of d.order) if (!order.includes(id)) order.push(id);
+
   const out: Settings = {
+    schema: 2,
     lang: raw.lang === 'en' || raw.lang === 'ko' ? raw.lang : 'auto',
     refreshMinutes: Math.round(num(raw.refreshMinutes, d.refreshMinutes, 0, 1440)),
     launchAtLogin: bool(raw.launchAtLogin, d.launchAtLogin),
@@ -58,21 +73,22 @@ export function normalizeSettings(raw: unknown, providers: Provider[]): Settings
       low: bool(a.low, d.alerts.low),
       lowPercent: num(a.lowPercent, d.alerts.lowPercent, 0, 100),
     },
+    order,
     providers: {},
   };
   for (const p of providers) {
     const def = d.providers[p.id];
-    const s = isObject(rp[p.id]) ? (rp[p.id] as Record<string, unknown>) : {};
-    const quota = typeof s.monthlyQuota === 'number' && s.monthlyQuota > 0 ? s.monthlyQuota : undefined;
+    const present = isObject(rp[p.id]);
+    const s = present ? (rp[p.id] as Record<string, unknown>) : {};
+    const subscription = p.group === 'subscription';
     out.providers[p.id] = {
-      enabled: bool(s.enabled, def.enabled),
-      monthlyQuota: p.manual ? quota : undefined,
+      enabled: bool(s.enabled, fromV1 && present),
+      monthlyQuota: subscription ? positive(s.monthlyQuota) : undefined,
       resetAnchor:
-        p.manual && typeof s.resetAnchor === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.resetAnchor)
-          ? s.resetAnchor
-          : undefined,
-      resetCycle: p.manual ? (s.resetCycle === 'monthly' || s.resetCycle === 'days30' ? s.resetCycle : def.resetCycle) : undefined,
+        subscription && typeof s.resetAnchor === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.resetAnchor) ? s.resetAnchor : undefined,
+      resetCycle: subscription ? (s.resetCycle === 'monthly' || s.resetCycle === 'days30' ? s.resetCycle : def.resetCycle) : undefined,
       resetAlert: bool(s.resetAlert, def.resetAlert),
+      lowAmount: subscription ? undefined : positive(s.lowAmount),
     };
   }
   return out;

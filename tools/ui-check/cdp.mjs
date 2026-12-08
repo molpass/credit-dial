@@ -1,8 +1,10 @@
 // Minimal Chrome DevTools Protocol helper for checking the running app's windows.
-// Start the app with:  npx electron . --show --remote-debugging-port=9333
+// run.mjs starts its own copy of the app on this port, with its own data folder.
 import { writeFileSync } from 'node:fs';
 
-export const PORT = 9333;
+export const PORT = 9334;
+/** A call that gets no answer (the app is gone) fails instead of waiting for ever. */
+const CALL_TIMEOUT_MS = 30_000;
 
 export async function targets() {
   const res = await fetch(`http://127.0.0.1:${PORT}/json`);
@@ -38,7 +40,14 @@ export async function connect(target) {
   const send = (method, params = {}) =>
     new Promise((resolve, reject) => {
       const id = next++;
-      pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`no answer to ${method} within ${CALL_TIMEOUT_MS} ms`));
+      }, CALL_TIMEOUT_MS);
+      pending.set(id, {
+        resolve: (v) => (clearTimeout(timer), resolve(v)),
+        reject: (e) => (clearTimeout(timer), reject(e)),
+      });
       ws.send(JSON.stringify({ id, method, params }));
     });
   return {

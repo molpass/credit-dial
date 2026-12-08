@@ -47,12 +47,16 @@ describe('ElevenLabs', () => {
 });
 
 describe('Firecrawl', () => {
-  it('reads remaining, plan credits and the end of the billing period', () => {
+  it('reads remaining, plan credits and the billing period', () => {
     expect(firecrawl.parse(fixture('firecrawl'))).toEqual({
       remaining: 2750,
       limit: 3000,
-      resetAt: Date.parse('2026-12-14T00:00:00.000Z'),
+      periodStart: Date.parse('2026-11-14T00:00:00.000Z'),
+      periodEnd: Date.parse('2026-12-14T00:00:00.000Z'),
     });
+    // Without the start of the period, its end is the only date there is.
+    const noStart = firecrawl.parse({ data: { remainingCredits: 1, billingPeriodEnd: '2026-12-14T00:00:00.000Z' } });
+    expect(noStart.resetAt).toBe(Date.parse('2026-12-14T00:00:00.000Z'));
   });
 
   it('keeps a remaining amount larger than the plan credits', () => {

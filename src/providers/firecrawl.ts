@@ -4,7 +4,12 @@ export const firecrawl: Provider = {
   id: 'firecrawl',
   name: 'Firecrawl',
   unit: 'credits',
+  group: 'subscription',
   auth: { kind: 'apiKey', keyHelpUrl: 'https://www.firecrawl.dev/app/api-keys' },
+  // Plan credits reset every month, on yearly billing too (docs.firecrawl.dev/billing), while
+  // billingPeriodEnd is then a year away: the monthly date is computed from the period, and a
+  // reset the app observes replaces that estimate.
+  observeReset: true,
   resetAlertDefault: true,
 
   fetchRaw(ctx) {
@@ -19,11 +24,16 @@ export const firecrawl: Provider = {
     const remaining = asNumber(data.remainingCredits, 'remainingCredits');
     // planCredits leaves out coupons, credit packs and auto-recharge, so remaining can exceed it.
     const plan = typeof data.planCredits === 'number' ? data.planCredits : undefined;
-    const end = typeof data.billingPeriodEnd === 'string' ? Date.parse(data.billingPeriodEnd) : NaN;
+    const time = (v: unknown) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? Date.parse(v) : undefined);
+    const start = time(data.billingPeriodStart);
+    const end = time(data.billingPeriodEnd);
     return {
       remaining,
       limit: plan !== undefined && plan > 0 ? plan : undefined,
-      resetAt: Number.isFinite(end) ? end : undefined,
+      // Without the start of the period the end is the only date there is.
+      resetAt: start === undefined ? end : undefined,
+      periodStart: end === undefined ? undefined : start,
+      periodEnd: start === undefined ? undefined : end,
     };
   },
 };

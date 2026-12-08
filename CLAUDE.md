@@ -15,6 +15,10 @@ credit-dial은 윈도우 트레이 앱이다(Electron + TypeScript). AI 서비�
 2. 브라우저 쿠키를 읽거나, 웹 앱 화면을 긁어 오거나, 비공개 API를 호출하지 않는다. 공식 API와 공식 MCP 서버만 쓴다.
 3. API 키, OAuth 토큰, 계정 이메일, 워크스페이스 이름을 커밋하지 않는다. 테스트용 기록 응답(fixture)에서는 개인 값을 지우고 수치를 바꾼다.
 4. 요청받은 범위 밖의 기능을 만들지 않는다.
+5. MCP 서버에서 호출하는 도구는 서비스마다 코드에 이름으로 고정한 조회 전용 도구뿐이다(Higgsfield `balance` · `transactions`, Runway `show_plans_and_credits`). 도구 이름을 입력으로 받아 호출하는 코드를 만들지 않는다(CD-V02 6절).
+6. 새 공급자는 실제 계정의 응답으로 확인한 뒤에만 넣는다. 확인할 때 비용이 발생하는 API를 호출하지 않는다. 문서로만 확인한 서비스는 `docs/PROVIDERS.md`의 후보 표에 적는다.
+7. 다른 앱의 로그인 파일을 읽는 방식, 사용자 정의 MCP 공급자(사용자가 서버 주소와 도구 이름을 입력하는 기능)는 만들지 않는다.
+8. 확인 스크립트는 사용자의 실제 설정 · 키 · 로그인을 바꾸지 않는다. 임시 데이터 폴더(`CREDIT_DIAL_DATA_DIR`)에서 실행한다.
 
 비밀 값은 저장소, 문서, 로그, 보고서에 넣지 않는다.
 
@@ -28,7 +32,7 @@ credit-dial은 윈도우 트레이 앱이다(Electron + TypeScript). AI 서비�
 | `src/renderer/` | 패널과 설정 화면. 표시용 값만 받는다 |
 | `tests/` | 단위 테스트와 기록 응답(`tests/fixtures/`) |
 | `tools/probe/` | 실제 계정 조회 확인 스크립트 |
-| `tools/ui-check/` | 실행 중인 앱의 버튼을 눌러 보는 확인 스크립트 |
+| `tools/ui-check/` | 임시 데이터 폴더로 앱을 띄워 버튼을 눌러 보는 확인 스크립트 |
 
 - 조회와 비밀 값 처리는 메인 프로세스에서만 한다. 렌더러에는 키와 토큰을 넘기지 않는다.
 - 키와 토큰은 Electron `safeStorage`로 암호화해 `%APPDATA%\credit-dial\secrets.json`에 둔다. 평문으로 저장하지 않는다.

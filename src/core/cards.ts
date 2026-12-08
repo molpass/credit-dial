@@ -1,6 +1,16 @@
-import type { CardView, ErrorKind, ProviderSettings } from '../shared/types';
-import type { Provider, Usage } from '../providers/types';
+import type { CardView, ErrorKind, ProviderSettings, ResetCycle, Source } from '../shared/types';
+import type { Cycle, Provider, Usage } from '../providers/types';
+import { monthlyResetInPeriod, nextCycleReset, nextMonthly } from './cycle';
 import { nextReset } from './reset';
+
+/** What the app learned about a provider's allowance and reset time, beyond the last balance. */
+export interface Learned {
+  /** From the service's own records (provider.fetchCycle). */
+  cycle?: Cycle;
+  cycleCheckedAt?: number;
+  /** Time of the check that saw the balance come back up (provider.observeReset). */
+  observedAt?: number;
+}
 
 /** What the app remembers about one provider between queries. */
 export interface ProviderState {
@@ -8,48 +18,100 @@ export interface ProviderState {
   fetchedAt?: number;
   error?: ErrorKind;
   loading: boolean;
+  learned?: Learned;
+}
+
+export interface Sourced {
+  value: number;
+  source: Source;
 }
 
 /**
- * Monthly allowance. In order: the number the user typed (manual providers), what the service
- * reports, the provider's fallback. The fallback must come last: it describes one plan only.
+ * The amount the card and the alerts are about. Services that split plan and purchased credits
+ * use the plan credits: purchased credits are not part of the monthly allowance.
  */
-export function effectiveLimit(provider: Provider, settings: ProviderSettings, usage: Usage): number | undefined {
-  const limit = (provider.manual ? settings.monthlyQuota : undefined) ?? usage.limit ?? provider.manual?.defaultMonthlyQuota;
-  return limit !== undefined && limit > 0 ? limit : undefined;
+export function basis(usage: Usage): number {
+  return usage.planRemaining ?? usage.remaining;
+}
+
+/** Reset rule for a date typed by the user, for providers that declare none. */
+export function manualDefaults(provider: Provider): { defaultCycle: ResetCycle; resetClock: 'utc' | 'local' } {
+  return provider.manual ?? { defaultCycle: 'monthly', resetClock: 'local' };
 }
 
 /**
- * Share of the monthly allowance that is left, 0..1.
- * Services that split plan and purchased credits compare plan credits only, because purchased
- * credits are not part of the monthly allowance.
+ * Monthly allowance and where it comes from. A number typed by the user wins, because the user
+ * typed it to correct the others. Then what the service reports (in the balance response or in
+ * its records), then the provider's fallback, which describes one plan only.
  */
-export function remainingRatio(limit: number | undefined, usage: Usage): number | undefined {
-  if (limit === undefined) return undefined;
-  const left = usage.planRemaining ?? usage.remaining;
-  return Math.min(1, Math.max(0, left / limit));
-}
-
-export function effectiveResetAt(
+export function effectiveLimit(
   provider: Provider,
   settings: ProviderSettings,
   usage: Usage,
-  now: number,
-): number | undefined {
-  if (usage.resetAt !== undefined) return usage.resetAt;
-  if (!provider.manual || !settings.resetAnchor) return undefined;
-  return nextReset(
-    { anchor: settings.resetAnchor, cycle: settings.resetCycle ?? provider.manual.defaultCycle, clock: provider.manual.resetClock },
-    new Date(now),
-  )?.getTime();
+  learned: Learned = {},
+): Sourced | undefined {
+  if (provider.group === 'prepaid') return undefined;
+  const candidates: [number | undefined, Source][] = [
+    [settings.monthlyQuota, 'manual'],
+    [usage.limit, 'service'],
+    [learned.cycle?.quota, 'service'],
+    [provider.manual?.defaultMonthlyQuota, 'default'],
+  ];
+  for (const [value, source] of candidates) if (value !== undefined && value > 0) return { value, source };
+  return undefined;
 }
 
-export function toCard(provider: Provider, settings: ProviderSettings, state: ProviderState, now: number): CardView {
+/** Share of the monthly allowance that is left, 0..1. Leftover credits above the allowance show as 100%. */
+export function remainingRatio(limit: number | undefined, usage: Usage): number | undefined {
+  if (limit === undefined) return undefined;
+  return Math.min(1, Math.max(0, basis(usage) / limit));
+}
+
+/**
+ * Next reset and where it comes from: a date typed by the user, the service's answer or records,
+ * a reset the app observed, and last a monthly date estimated from the billing period.
+ * undefined means unknown; no date is made up.
+ */
+export function effectiveReset(
+  provider: Provider,
+  settings: ProviderSettings,
+  usage: Usage,
+  learned: Learned = {},
+  now: number,
+): Sourced | undefined {
+  if (provider.group === 'prepaid') return undefined;
+  if (settings.resetAnchor) {
+    const d = manualDefaults(provider);
+    const at = nextReset(
+      { anchor: settings.resetAnchor, cycle: settings.resetCycle ?? d.defaultCycle, clock: d.resetClock },
+      new Date(now),
+    )?.getTime();
+    if (at !== undefined) return { value: at, source: 'manual' };
+  }
+  if (usage.resetAt !== undefined) return { value: usage.resetAt, source: 'service' };
+  const fromRecords = learned.cycle ? nextCycleReset(learned.cycle, now) : undefined;
+  if (fromRecords !== undefined) return { value: fromRecords, source: 'service' };
+  if (learned.observedAt !== undefined) return { value: nextMonthly(learned.observedAt, now), source: 'observed' };
+  if (usage.periodStart !== undefined && usage.periodEnd !== undefined) {
+    return { value: monthlyResetInPeriod(usage.periodStart, usage.periodEnd, now), source: 'estimated' };
+  }
+  return undefined;
+}
+
+/** `shown` is false for a service the user turned off or that has no key or login yet. */
+export function toCard(
+  provider: Provider,
+  settings: ProviderSettings,
+  state: ProviderState,
+  now: number,
+  shown = settings.enabled,
+): CardView {
   const card: CardView = {
     id: provider.id,
     name: provider.name,
-    enabled: settings.enabled,
+    enabled: shown,
     authKind: provider.auth.kind,
+    group: provider.group,
     unit: provider.unit,
     fetchedAt: state.fetchedAt,
     error: state.error,
@@ -57,15 +119,17 @@ export function toCard(provider: Provider, settings: ProviderSettings, state: Pr
   };
   const usage = state.usage;
   if (!usage) return card;
-  const limit = effectiveLimit(provider, settings, usage);
+  const limit = effectiveLimit(provider, settings, usage, state.learned);
+  const reset = effectiveReset(provider, settings, usage, state.learned, now);
   return {
     ...card,
     plan: usage.plan,
-    remaining: usage.remaining,
-    limit,
-    ratio: remainingRatio(limit, usage),
-    planRemaining: usage.planRemaining,
+    remaining: basis(usage),
+    limit: limit?.value,
+    limitSource: limit?.source,
+    ratio: remainingRatio(limit?.value, usage),
     purchasedRemaining: usage.purchasedRemaining,
-    resetAt: effectiveResetAt(provider, settings, usage, now),
+    resetAt: reset?.value,
+    resetSource: reset?.source,
   };
 }

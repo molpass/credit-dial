@@ -298,3 +298,71 @@ input[type='checkbox'] {
     color: #0d1215;
   }
 }
+
+.source {
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.empty button {
+  display: block;
+  margin: 10px auto 0;
+}
+
+/* Settings: service list and notes */
+
+.note {
+  margin: 0 0 8px;
+  color: var(--muted);
+}
+
+.service {
+  display: grid;
+  grid-template-columns: 20px 1fr auto auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+}
+
+.service .kind,
+.service .state,
+.hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.service .state.ok {
+  color: var(--accent);
+}
+
+.service .tools {
+  display: flex;
+  gap: 4px;
+}
+
+.service .tools button {
+  padding: 2px 8px;
+}
+
+.confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  color: var(--warn);
+}
+
+.hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+input[type='date'] {
+  width: 130px;
+}
+
+#back {
+  justify-self: start;
+}

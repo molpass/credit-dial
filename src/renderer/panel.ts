@@ -1,5 +1,5 @@
 import type { Api, CardView, Lang } from '../shared/types';
-import { footerKind, resetLabel } from './format.js';
+import { footerKind, resetLabel, sourceText } from './format.js';
 
 const api = (window as unknown as { creditDial: Api }).creditDial;
 
@@ -21,6 +21,7 @@ function el(tag: string, className?: string, text?: string): HTMLElement {
 }
 
 const number = (n: number) => n.toLocaleString(lang, { maximumFractionDigits: 1 });
+const money = (n: number) => n.toLocaleString(lang, { style: 'currency', currency: 'USD' });
 
 function resetText(resetAt: number, now: number): string {
   const label = resetLabel(resetAt, now);
@@ -68,7 +69,15 @@ function renderCard(card: CardView, now: number): HTMLElement {
   top.append(el('span', 'name', card.name), el('span', 'plan', card.plan ?? ''));
   root.append(top);
 
-  if (card.remaining !== undefined) {
+  const prepaid = card.group === 'prepaid';
+  if (card.remaining !== undefined && prepaid) {
+    // A prepaid balance has no allowance and no reset: the amount alone.
+    const mid = el('div', 'row');
+    const amount = el('span', 'amount', money(card.remaining));
+    amount.append(' ', el('span', 'unit', s.balance));
+    mid.append(amount);
+    root.append(mid);
+  } else if (card.remaining !== undefined) {
     const mid = el('div', 'row');
     const amount = el('span', 'amount', number(card.remaining));
     amount.append(' ', el('span', 'unit', card.limit !== undefined ? `${s.of} ${number(card.limit)} ${s[card.unit]}` : s[card.unit]));
@@ -81,23 +90,21 @@ function renderCard(card: CardView, now: number): HTMLElement {
     bar.append(fill);
     root.append(bar);
 
-    if (card.planRemaining !== undefined && card.purchasedRemaining !== undefined) {
-      root.append(
-        el(
-          'div',
-          'small',
-          `${s.planCredits} ${number(card.planRemaining)} · ${s.purchasedCredits} ${number(card.purchasedRemaining)}`,
-        ),
-      );
+    // The big number and the bar are plan credits; purchased credits are a separate amount.
+    if (card.purchasedRemaining !== undefined) {
+      root.append(el('div', 'small', `${s.purchasedCredits} ${number(card.purchasedRemaining)}`));
     }
   }
 
   const bottom = el('div', 'row small');
-  const footer = footerKind(card);
+  const footer = prepaid ? 'none' : footerKind(card);
   const left =
     footer === 'reset' ? resetText(card.resetAt!, now) : footer === 'quotaUnknown' ? s.quotaUnknown : footer === 'resetUnknown' ? s.resetUnknown : '';
   bottom.append(el('span', undefined, left), el('span', undefined, updatedText(card)));
   root.append(bottom);
+
+  const sources = sourceText(card, s);
+  if (sources) root.append(el('div', 'small source', sources));
 
   const error = errorText(card);
   if (error) root.append(el('div', 'error', error));
@@ -113,7 +120,14 @@ function draw(): void {
 
   const host = $('cards');
   host.replaceChildren(...shown.map((c) => renderCard(c, now)));
-  if (enabled.length === 0) host.append(el('div', 'empty', s.disabledAll));
+  if (enabled.length === 0) {
+    const empty = el('div', 'empty', s.disabledAll);
+    const choose = el('button', 'primary', s.chooseServices);
+    choose.id = 'choose';
+    choose.addEventListener('click', () => void api.openSettings('services'));
+    empty.append(choose);
+    host.append(empty);
+  }
 
   $('pager').hidden = pages <= 1;
   $('pageLabel').textContent = fmt(s.page, { a: pageIndex + 1, b: pages });

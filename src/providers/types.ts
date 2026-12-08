@@ -1,4 +1,4 @@
-import type { ResetCycle } from '../shared/types';
+import type { ProviderGroup, ResetCycle, Unit } from '../shared/types';
 
 /** What a provider reports after one query. Amounts are in the provider's own unit. */
 export interface Usage {
@@ -11,6 +11,23 @@ export interface Usage {
   purchasedRemaining?: number;
   /** Next reset, epoch milliseconds, when the service reports it. */
   resetAt?: number;
+  /**
+   * Billing period reported by the service, epoch milliseconds. Used when the service reports the
+   * period instead of the next reset; on yearly billing the period is a year while credits reset
+   * every month.
+   */
+  periodStart?: number;
+  periodEnd?: number;
+}
+
+/**
+ * Allowance and reset rhythm read from the service's own records (not from the balance response).
+ * The next reset is anchorAt + periodMs × k.
+ */
+export interface Cycle {
+  quota?: number;
+  anchorAt: number;
+  periodMs: number;
 }
 
 export type ProviderAuth =
@@ -45,11 +62,23 @@ export interface ManualSettings {
 export interface Provider {
   id: string;
   name: string;
-  unit: 'credits' | 'characters';
+  unit: Unit;
+  group: ProviderGroup;
   auth: ProviderAuth;
   manual?: ManualSettings;
   /** Default of the per-provider "reset soon" alert switch. */
   resetAlertDefault: boolean;
+  /**
+   * Learn the reset time by watching the balance: a jump back up to 90% or more of the allowance
+   * between two checks means a reset happened in between. For services that do not report it.
+   */
+  observeReset?: boolean;
+  /**
+   * Optional second query for the allowance and the reset rhythm. It is not run on every check:
+   * see needsCycleFetch. `known` is what is stored; returning it means nothing changed. Must only
+   * call read-only endpoints or tools.
+   */
+  fetchCycle?(ctx: FetchContext, known?: Cycle): Promise<Cycle | undefined>;
   /** Queries the service and returns the raw response. Must only call read-only endpoints or tools. */
   fetchRaw(ctx: FetchContext): Promise<unknown>;
   /** Turns a raw response into usage. Throws ParseError when the response has an unexpected shape. */

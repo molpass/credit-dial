@@ -42,9 +42,13 @@ export const runway: Provider = {
   id: 'runway',
   name: 'Runway',
   unit: 'credits',
+  group: 'subscription',
   auth: { kind: 'mcpOAuth', serverUrl: 'https://mcp.runwayml.com/mcp' },
-  // The response has no reset date. Plan credits arrive monthly on the billing day at 00:00 UTC.
+  // No read-only tool reports the billing day (whoami was checked: workspace and models only), so
+  // the reset is learned by watching the plan credits come back. The clock is used only for a
+  // reset date typed by the user.
   manual: { defaultMonthlyQuota: 2250, defaultCycle: 'monthly', resetClock: 'utc' },
+  observeReset: true,
   resetAlertDefault: true,
 
   fetchRaw(ctx) {

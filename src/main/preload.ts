@@ -9,7 +9,7 @@ const api: Api = {
   onCards: (cb) => {
     ipcRenderer.on('cards', (_event, cards: CardView[]) => cb(cards));
   },
-  openSettings: () => ipcRenderer.invoke('openSettings'),
+  openSettings: (tab) => ipcRenderer.invoke('openSettings', tab),
   quit: () => ipcRenderer.invoke('quit'),
   getSettings: () => ipcRenderer.invoke('getSettings'),
   saveSettings: (s) => ipcRenderer.invoke('saveSettings', s),

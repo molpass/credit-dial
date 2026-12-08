@@ -43,7 +43,8 @@ describe('toCard', () => {
     const card = toCard(runway, defaults.providers.runway, { usage, loading: false }, NOW);
     expect(card.limit).toBe(2250);
     expect(card.ratio).toBeCloseTo(1200 / 2250);
-    expect(card.planRemaining).toBe(1200);
+    // The big number has the same basis as the bar: plan credits. Purchased credits stand apart.
+    expect(card.remaining).toBe(1200);
     expect(card.purchasedRemaining).toBe(34);
   });
 
@@ -124,8 +125,8 @@ describe('settings', () => {
     expect(s.alerts).toMatchObject({ resetDays: 0, lowPercent: 100, low: false, resetSoon: true });
     expect(s.providers.higgsfield).toMatchObject({ enabled: false, monthlyQuota: 6000, resetAnchor: '2026-12-09', resetCycle: 'monthly' });
     expect(s.providers.runway).toMatchObject({ monthlyQuota: undefined, resetAnchor: undefined, resetCycle: 'monthly' });
-    expect(s.providers.elevenlabs.monthlyQuota).toBeUndefined();
-    expect(s.providers.elevenlabs.resetAnchor).toBeUndefined();
+    // A typed value overrides what any service reports, so every subscription service keeps it.
+    expect(s.providers.elevenlabs).toMatchObject({ monthlyQuota: 5, resetAnchor: '2026-12-09' });
     expect(Object.keys(s.providers)).toEqual(providers.map((p) => p.id));
   });
 });

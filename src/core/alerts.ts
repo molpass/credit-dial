@@ -8,6 +8,9 @@ export interface AlertInput {
   providerId: string;
   /** 0..1 share of the monthly allowance that is left. undefined when unknown. */
   ratio?: number;
+  /** Prepaid balances: the balance and the amount at or below which to alert. */
+  remaining?: number;
+  lowAmount?: number;
   planRemaining?: number;
   purchasedRemaining?: number;
   resetAt?: number;
@@ -37,6 +40,7 @@ function conditionHolds(kind: AlertKind, input: AlertInput): boolean | undefined
       if (input.planRemaining === undefined) return undefined;
       return input.planRemaining <= 0 && (input.purchasedRemaining ?? 0) > 0;
     case 'low':
+      if (input.lowAmount !== undefined) return input.remaining === undefined ? undefined : input.remaining <= input.lowAmount;
       if (input.ratio === undefined) return undefined;
       return input.ratio <= t.lowPercent / 100 + EPSILON;
   }
@@ -45,12 +49,19 @@ function conditionHolds(kind: AlertKind, input: AlertInput): boolean | undefined
 function switchedOn(kind: AlertKind, input: AlertInput): boolean {
   const t = input.thresholds;
   if (kind === 'resetSoon') return t.resetSoon && input.resetAlert;
-  return kind === 'planDepleted' ? t.planDepleted : t.low;
+  if (kind === 'planDepleted') return t.planDepleted;
+  // A prepaid balance has its own amount; setting one is what turns its alert on.
+  return input.lowAmount !== undefined || t.low;
 }
 
-/** Alert kinds that are switched on and whose condition holds right now, without the once-per-cycle filter. */
+/**
+ * Alert kinds that are switched on and whose condition holds right now, without the
+ * once-per-cycle filter. "Plan credits used up" already says the allowance is gone, so "credits
+ * are low" is left out while it holds.
+ */
 export function activeAlerts(input: AlertInput): AlertKind[] {
-  return ALL_KINDS.filter((kind) => switchedOn(kind, input) && conditionHolds(kind, input) === true);
+  const active = ALL_KINDS.filter((kind) => switchedOn(kind, input) && conditionHolds(kind, input) === true);
+  return active.includes('planDepleted') ? active.filter((kind) => kind !== 'low') : active;
 }
 
 /**

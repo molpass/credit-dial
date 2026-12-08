@@ -31,6 +31,10 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'credit-dial-test-'));
   alerts = [];
   engine = new Engine(dir, fakeSecrets(), () => undefined, () => undefined, (e) => alerts.push(e));
+  // Services are off until the user picks them.
+  const settings = structuredClone(engine.settings);
+  for (const id of ['elevenlabs', 'firecrawl']) settings.providers[id].enabled = true;
+  engine.saveSettings(settings);
 });
 
 afterEach(() => {
@@ -54,8 +58,8 @@ describe('refresh after a key is saved', () => {
     engine.setApiKey('firecrawl', 'fc-test');
 
     const first = engine.refreshAll();
-    // ElevenLabs has already finished with "no key"; Firecrawl is still waiting.
-    await vi.waitFor(() => expect(card('elevenlabs').error).toBe('noKey'));
+    // ElevenLabs has no key yet and is left out of this run; Firecrawl is still waiting.
+    await vi.waitFor(() => expect(firecrawlCalls).toBe(1));
 
     engine.setApiKey('elevenlabs', 'sk_test');
     const second = engine.refreshAll(true);

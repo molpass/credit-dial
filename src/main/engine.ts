@@ -1,11 +1,12 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { dueAlerts } from '../core/alerts';
-import { effectiveLimit, effectiveResetAt, remainingRatio, toCard, type ProviderState } from '../core/cards';
+import { basis, effectiveLimit, effectiveReset, remainingRatio, toCard, type Learned, type ProviderState, type Sourced } from '../core/cards';
+import { needsCycleFetch, observedReset } from '../core/cycle';
 import { daysUntil } from '../core/reset';
 import { normalizeSettings } from '../core/settings';
 import { providers } from '../providers';
-import { HttpError, ParseError, type Provider, type Usage } from '../providers/types';
+import { HttpError, ParseError, type FetchContext, type Provider, type Usage } from '../providers/types';
 import type { AlertKind, CardView, ErrorKind, Settings } from '../shared/types';
 import { LoginRequiredError, McpSession } from './mcpOAuth';
 import type { SecretStore } from './secrets';
@@ -18,11 +19,14 @@ export interface AlertEvent {
   percent: number;
   days: number;
   purchased: number;
+  /** The balance, for the alert of a prepaid service. */
+  remaining: number;
+  prepaid: boolean;
 }
 
 interface Persisted {
   sent: Record<string, number>;
-  last: Record<string, { usage: Usage; fetchedAt: number }>;
+  last: Record<string, { usage: Usage; fetchedAt: number; learned?: Learned }>;
 }
 
 function readJson(file: string): unknown {
@@ -51,6 +55,8 @@ export class Engine {
   private stateFile: string;
   private running?: Promise<void>;
   private again = false;
+  /** Nothing was ever set up on this computer: no settings file and no key or login. */
+  readonly firstRun: boolean;
 
   constructor(
     dir: string,
@@ -61,20 +67,49 @@ export class Engine {
   ) {
     this.settingsFile = path.join(dir, 'settings.json');
     this.stateFile = path.join(dir, 'state.json');
-    this.settings = normalizeSettings(readJson(this.settingsFile), providers);
+    const stored = readJson(this.settingsFile);
+    this.settings = normalizeSettings(stored, providers);
     const persisted = readJson(this.stateFile) as Partial<Persisted> | undefined;
     this.sent = persisted?.sent ?? {};
     for (const p of providers) {
       const last = persisted?.last?.[p.id];
-      this.states.set(p.id, { usage: last?.usage, fetchedAt: last?.fetchedAt, loading: false });
+      this.states.set(p.id, { usage: last?.usage, fetchedAt: last?.fetchedAt, learned: last?.learned, loading: false });
       if (p.auth.kind === 'mcpOAuth') {
         this.sessions.set(p.id, new McpSession(p.id, p.auth.serverUrl, secrets, openBrowser));
       }
     }
+    // Version 0.1 wrote the settings file only when Save was pressed, so a computer can hold keys
+    // and logins without one. Those services were shown by 0.1 and stay on.
+    const ready = stored === undefined ? providers.filter((p) => this.hasSecret(p)) : [];
+    this.firstRun = stored === undefined && ready.length === 0;
+    if (ready.length > 0) {
+      for (const p of ready) this.settings.providers[p.id].enabled = true;
+      this.writeSettings();
+    }
+  }
+
+  private ordered(): Provider[] {
+    return this.settings.order.map((id) => providers.find((p) => p.id === id)).filter((p): p is Provider => p !== undefined);
+  }
+
+  /** Turned on by the user and a key or login is stored. Only these are queried and shown. */
+  private shown(p: Provider): boolean {
+    return this.settings.providers[p.id].enabled && this.hasSecret(p);
   }
 
   cards(now = Date.now()): CardView[] {
-    return providers.map((p) => toCard(p, this.settings.providers[p.id], this.states.get(p.id)!, now));
+    return this.ordered().map((p) => toCard(p, this.settings.providers[p.id], this.states.get(p.id)!, now, this.shown(p)));
+  }
+
+  /** Allowance and next reset in use for a provider, with their sources, for the settings window. */
+  resolved(p: Provider, now = Date.now()): { limit?: Sourced; reset?: Sourced } {
+    const state = this.states.get(p.id)!;
+    if (!state.usage) return {};
+    const ps = this.settings.providers[p.id];
+    return {
+      limit: effectiveLimit(p, ps, state.usage, state.learned),
+      reset: effectiveReset(p, ps, state.usage, state.learned, now),
+    };
   }
 
   hasSecret(p: Provider): boolean {
@@ -83,9 +118,13 @@ export class Engine {
 
   saveSettings(raw: unknown): void {
     this.settings = normalizeSettings(raw, providers);
+    this.writeSettings();
+    this.onChange(this.cards());
+  }
+
+  private writeSettings(): void {
     fs.mkdirSync(path.dirname(this.settingsFile), { recursive: true });
     fs.writeFileSync(this.settingsFile, JSON.stringify(this.settings, null, 2), 'utf8');
-    this.onChange(this.cards());
   }
 
   setApiKey(id: string, key: string): void {
@@ -147,7 +186,7 @@ export class Engine {
   }
 
   private async refreshNow(): Promise<void> {
-    const active = providers.filter((p) => this.settings.providers[p.id].enabled);
+    const active = providers.filter((p) => this.shown(p));
     for (const p of active) this.states.get(p.id)!.loading = true;
     this.onChange(this.cards());
     await Promise.all(active.map((p) => this.refreshOne(p)));
@@ -157,29 +196,47 @@ export class Engine {
   private async refreshOne(p: Provider): Promise<void> {
     const state = this.states.get(p.id)!;
     try {
-      let raw: unknown;
+      let ctx: FetchContext;
       if (p.auth.kind === 'apiKey') {
         const apiKey = this.secrets.get(`key.${p.id}`);
         if (!apiKey) {
           state.error = 'noKey';
           return;
         }
-        raw = await p.fetchRaw({ apiKey, fetch });
+        ctx = { apiKey, fetch };
       } else {
         const session = this.sessions.get(p.id)!;
         if (!session.hasTokens()) {
           state.error = 'loginRequired';
           return;
         }
-        raw = await p.fetchRaw({ callTool: (name, args) => session.callTool(name, args), fetch });
+        ctx = { callTool: (name, args) => session.callTool(name, args), fetch };
       }
-      const usage = p.parse(raw);
+      const usage = p.parse(await p.fetchRaw(ctx));
+      const now = Date.now();
+      const learned: Learned = { ...state.learned };
+      const before = state.usage ? basis(state.usage) : undefined;
+      if (p.fetchCycle && needsCycleFetch(learned, before, basis(usage), now)) {
+        try {
+          // Finding nothing keeps what is stored: the records may simply be further back.
+          learned.cycle = (await p.fetchCycle(ctx, learned.cycle)) ?? learned.cycle;
+          learned.cycleCheckedAt = now;
+        } catch {
+          // The balance is still good. The records are tried again on a later check.
+        }
+      }
       // The key or login changed while this query was running: the answer is the old account's.
       if (this.states.get(p.id) !== state) return;
+      if (p.observeReset && before !== undefined && state.fetchedAt !== undefined) {
+        const limit = effectiveLimit(p, this.settings.providers[p.id], usage, learned)?.value;
+        learned.observedAt =
+          observedReset({ value: before, at: state.fetchedAt }, { value: basis(usage), at: now }, limit) ?? learned.observedAt;
+      }
       state.usage = usage;
-      state.fetchedAt = Date.now();
+      state.fetchedAt = now;
+      state.learned = learned;
       state.error = undefined;
-      this.checkAlerts(p, state.usage, state.fetchedAt);
+      this.checkAlerts(p, usage, learned, now);
     } catch (err) {
       // The previous usage and its time stay, so the card can still show the last known values.
       state.error = classify(err);
@@ -189,14 +246,17 @@ export class Engine {
     }
   }
 
-  private checkAlerts(p: Provider, usage: Usage, now: number): void {
+  private checkAlerts(p: Provider, usage: Usage, learned: Learned, now: number): void {
     const ps = this.settings.providers[p.id];
-    const ratio = remainingRatio(effectiveLimit(p, ps, usage), usage);
-    const resetAt = effectiveResetAt(p, ps, usage, now);
+    const ratio = remainingRatio(effectiveLimit(p, ps, usage, learned)?.value, usage);
+    const resetAt = effectiveReset(p, ps, usage, learned, now)?.value;
+    const prepaid = p.group === 'prepaid';
     const result = dueAlerts(
       {
         providerId: p.id,
         ratio,
+        remaining: prepaid ? usage.remaining : undefined,
+        lowAmount: prepaid ? ps.lowAmount : undefined,
         planRemaining: usage.planRemaining,
         purchasedRemaining: usage.purchasedRemaining,
         resetAt,
@@ -214,6 +274,8 @@ export class Engine {
         percent: Math.round((ratio ?? 0) * 100),
         days: resetAt === undefined ? 0 : daysUntil(resetAt, now),
         purchased: usage.purchasedRemaining ?? 0,
+        remaining: usage.remaining,
+        prepaid,
       });
     }
   }
@@ -221,7 +283,7 @@ export class Engine {
   private persist(): void {
     const last: Persisted['last'] = {};
     for (const [id, s] of this.states) {
-      if (s.usage && s.fetchedAt !== undefined) last[id] = { usage: s.usage, fetchedAt: s.fetchedAt };
+      if (s.usage && s.fetchedAt !== undefined) last[id] = { usage: s.usage, fetchedAt: s.fetchedAt, learned: s.learned };
     }
     const data: Persisted = { sent: this.sent, last };
     fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });

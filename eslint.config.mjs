@@ -8,7 +8,7 @@ export default tseslint.config(
   {
     files: ['tools/**/*.{mjs,cjs}', 'eslint.config.mjs'],
     languageOptions: {
-      globals: { console: 'readonly', process: 'readonly', require: 'readonly', fetch: 'readonly', Buffer: 'readonly', setTimeout: 'readonly', WebSocket: 'readonly' },
+      globals: { console: 'readonly', process: 'readonly', require: 'readonly', fetch: 'readonly', Buffer: 'readonly', setTimeout: 'readonly', clearTimeout: 'readonly', WebSocket: 'readonly' },
     },
     rules: { '@typescript-eslint/no-require-imports': 'off' },
   },

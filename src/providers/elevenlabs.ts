@@ -4,6 +4,7 @@ export const elevenlabs: Provider = {
   id: 'elevenlabs',
   name: 'ElevenLabs',
   unit: 'credits',
+  group: 'subscription',
   auth: { kind: 'apiKey', keyHelpUrl: 'https://elevenlabs.io/app/settings/api-keys' },
   // Unused credits roll over on paid plans, so "credits left before reset" is not a loss by default.
   resetAlertDefault: false,
