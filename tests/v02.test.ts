@@ -107,6 +107,15 @@ describe('Higgsfield subscription grants', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('stops at the time of the stored grant when only a refund raised the balance', async () => {
+    const known = { quota: 3000, anchorAt: t('2026-12-08T00:00:00Z'), periodMs: 30 * DAY };
+    // The stored grant has scrolled off the first page; the second page is already older than it.
+    const pages = [[spend('2026-12-20T00:00:00Z')], [spend('2026-12-07T00:00:00Z')], [grant('2026-11-08T00:00:00Z')]];
+    const { ctx, calls } = pager(pages);
+    expect(await higgsfield.fetchCycle!(ctx, known)).toBe(known);
+    expect(calls).toHaveLength(2);
+  });
+
   it('calls only the two read-only tools', async () => {
     const names: string[] = [];
     const ctx: FetchContext = {
@@ -176,8 +185,11 @@ describe('Runway card and observed reset', () => {
 
   it('does not observe one without a clear jump', () => {
     const at = now + HOUR;
-    // Already at 90% or more: a refund is not a reset.
-    expect(observedReset({ value: 2100, at: now }, { value: 2250, at }, 2250)).toBeUndefined();
+    // Already at 90% or more: a refund is not a reset, a refill to the full allowance is.
+    expect(observedReset({ value: 2100, at: now }, { value: 2102, at }, 2250)).toBeUndefined();
+    expect(observedReset({ value: 2100, at: now }, { value: 2250, at }, 2250)).toBe(at);
+    expect(observedReset({ value: 950, at: now }, { value: 1000, at }, 1000)).toBe(at);
+    expect(observedReset({ value: 950, at: now }, { value: 950, at }, 1000)).toBeUndefined();
     expect(observedReset({ value: 500, at: now }, { value: 400, at }, 2250)).toBeUndefined();
     expect(observedReset(undefined, { value: 2250, at }, 2250)).toBeUndefined();
     expect(observedReset({ value: 0, at: now }, { value: 2250, at }, undefined)).toBeUndefined();
@@ -388,6 +400,9 @@ describe('service selection', () => {
     expect(engine.firstRun).toBe(true);
     expect(shownIds(engine)).toEqual([]);
     expect(existsSync(join(dir, 'settings.json'))).toBe(false);
+    // Saving anything ends the first run, so the settings window opens normally next time.
+    engine.saveSettings(engine.settings);
+    expect(engine.firstRun).toBe(false);
   });
 
   it('shows only services that are turned on and have a key or login', () => {
@@ -448,5 +463,8 @@ describe('prepaid balance', () => {
     const s = normalizeSettings({ schema: 2, providers: { 'stand-in': { enabled: true, lowAmount: 5, monthlyQuota: 9 }, firecrawl: { lowAmount: 5 } } }, [prepaid, firecrawl]);
     expect(s.providers['stand-in']).toMatchObject({ lowAmount: 5, monthlyQuota: undefined });
     expect(s.providers.firecrawl.lowAmount).toBeUndefined();
+    const zero = normalizeSettings({ schema: 2, providers: { 'stand-in': { lowAmount: 0 } } }, [prepaid]);
+    expect(zero.providers['stand-in'].lowAmount).toBe(0);
+    expect(normalizeSettings({ schema: 2, providers: { 'stand-in': { lowAmount: -1 } } }, [prepaid]).providers['stand-in'].lowAmount).toBeUndefined();
   });
 });

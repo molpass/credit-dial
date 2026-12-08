@@ -121,16 +121,22 @@ async function reloadView(): Promise<void> {
   draw();
 }
 
-/** Saves the whole draft now. Used where a change should not wait for the Save button. */
+/**
+ * Saves which services are on and their order at once, on top of the settings that are stored.
+ * Edits on the other tabs stay in the draft until Save is pressed.
+ */
 async function saveNow(): Promise<void> {
-  await api.saveSettings(draft);
+  const stored = structuredClone(view.settings);
+  stored.order = [...draft.order];
+  for (const id of Object.keys(stored.providers)) stored.providers[id].enabled = draft.providers[id].enabled;
+  await api.saveSettings(stored);
   status(s.saved);
   await reloadView();
 }
 
 /** A key or login was just stored for a service: show it without a second step. */
 async function afterSecretStored(id: string): Promise<void> {
-  if (draft.providers[id].enabled) return reloadView();
+  if (view.settings.providers[id].enabled) return reloadView();
   draft.providers[id].enabled = true;
   await saveNow();
 }
@@ -195,7 +201,8 @@ function providerFields(p: ProviderSetupView): HTMLElement[] {
     tab = 'services';
     draw();
   });
-  const out: HTMLElement[] = [el('div', { className: 'field' }), field(s.enabled, checkbox(ps.enabled, (v) => (ps.enabled = v)))];
+  // Turning a service on or off is done in the list only, where its key is asked about.
+  const out: HTMLElement[] = [el('div', { className: 'field' })];
   out[0].append(back);
   out.push(...(p.authKind === 'apiKey' ? keyField(p) : [loginField(p)]));
   if (p.group === 'prepaid') {

@@ -80,7 +80,12 @@ class StoredOAuthProvider implements OAuthClientProvider {
   }
 
   tokens(): OAuthTokens | undefined {
-    return this.read<OAuthTokens>('tokens');
+    const tokens = this.read<OAuthTokens>('tokens');
+    // A run on a copy of the user's data (tools/ui-check --real-copy) must not refresh: a server
+    // that rotates refresh tokens would leave the user's own app with a revoked one. Without the
+    // refresh token an expired login simply shows "Login required" in that run.
+    if (tokens && process.env.CREDIT_DIAL_NO_TOKEN_REFRESH) return { ...tokens, refresh_token: undefined };
+    return tokens;
   }
 
   saveTokens(tokens: OAuthTokens): void {

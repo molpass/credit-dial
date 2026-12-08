@@ -47,6 +47,10 @@ export function parseTransactions(result: McpToolResult): Page {
   return { items, next: cursor };
 }
 
+function createdAt(item: Page['items'][number]): number {
+  return typeof item.created_at === 'string' ? Date.parse(item.created_at) : NaN;
+}
+
 /**
  * The monthly credits of the subscription: a grant whose name contains "Subscription".
  * Other grants (bonuses, top-ups, promotions) are not the monthly allowance.
@@ -55,7 +59,7 @@ export function subscriptionGrants(items: Page['items']): Grant[] {
   const out: Grant[] = [];
   for (const item of items) {
     if (item.action !== 'grant' || typeof item.display_name !== 'string' || !/subscription/i.test(item.display_name)) continue;
-    const at = typeof item.created_at === 'string' ? Date.parse(item.created_at) : NaN;
+    const at = createdAt(item);
     if (typeof item.credits !== 'number' || !(item.credits > 0) || !Number.isFinite(at)) continue;
     out.push({ credits: item.credits, at });
   }
@@ -100,8 +104,10 @@ export const higgsfield: Provider = {
       const args: Record<string, unknown> = cursor === undefined ? { size: PAGE_SIZE } : { size: PAGE_SIZE, cursor };
       const { items, next } = parseTransactions(await ctx.callTool(TRANSACTIONS_TOOL, args));
       grants.push(...subscriptionGrants(items));
-      // The newest grant is the one already stored: nothing changed, no need to read further back.
+      // The newest grant is the one already stored, or the list has reached the time of the stored
+      // grant without a newer one (a refund raised the balance): nothing changed, stop reading.
       if (known && grants[0]?.at === known.anchorAt) return known;
+      if (known && grants.length === 0 && items.some((item) => createdAt(item) <= known.anchorAt)) return known;
       if (grants.length >= 2 || next === undefined) break;
       cursor = next;
     }

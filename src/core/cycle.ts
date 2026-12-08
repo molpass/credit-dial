@@ -62,16 +62,20 @@ export interface Sample {
 }
 
 /**
- * Reset seen between two checks: the balance was below 90% of the allowance and is now at 90% or
- * more. Returns the time of the later check, or undefined when no reset can be concluded.
+ * Reset seen between two checks: the balance went up and is now at 90% or more of the allowance
+ * (from 90% or more it must reach the full allowance). Returns the time of the later check, or undefined when no reset can be concluded.
  * A purchase or a bonus that lifts the balance over 90% looks the same and cannot be told apart.
  */
 export function observedReset(prev: Sample | undefined, cur: Sample, limit: number | undefined): number | undefined {
   if (!prev || limit === undefined || limit <= 0) return undefined;
   const gap = cur.at - prev.at;
   if (gap <= 0 || gap > OBSERVE_MAX_GAP_MS) return undefined;
+  if (cur.value <= prev.value) return undefined;
   const reached = (value: number) => value * OBSERVE_DENOMINATOR >= limit * OBSERVE_NUMERATOR;
-  return !reached(prev.value) && reached(cur.value) ? cur.at : undefined;
+  if (!reached(cur.value)) return undefined;
+  // From 90% or more, only a refill to the full allowance counts: a refund of a few credits near
+  // the top is not a reset.
+  return !reached(prev.value) || cur.value >= limit ? cur.at : undefined;
 }
 
 /**

@@ -56,7 +56,7 @@ export class Engine {
   private running?: Promise<void>;
   private again = false;
   /** Nothing was ever set up on this computer: no settings file and no key or login. */
-  readonly firstRun: boolean;
+  firstRun: boolean;
 
   constructor(
     dir: string,
@@ -119,6 +119,7 @@ export class Engine {
   saveSettings(raw: unknown): void {
     this.settings = normalizeSettings(raw, providers);
     this.writeSettings();
+    this.firstRun = false;
     this.onChange(this.cards());
   }
 

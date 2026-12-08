@@ -54,9 +54,9 @@ describe('Firecrawl', () => {
       periodStart: Date.parse('2026-11-14T00:00:00.000Z'),
       periodEnd: Date.parse('2026-12-14T00:00:00.000Z'),
     });
-    // Without the start of the period, its end is the only date there is.
-    const noStart = firecrawl.parse({ data: { remainingCredits: 1, billingPeriodEnd: '2026-12-14T00:00:00.000Z' } });
-    expect(noStart.resetAt).toBe(Date.parse('2026-12-14T00:00:00.000Z'));
+    // The end of the period alone is not shown as a reset date: on yearly billing it is a year away.
+    const noStart = firecrawl.parse({ data: { remainingCredits: 1, billingPeriodEnd: '2027-12-08T00:00:00.000Z' } });
+    expect(noStart).toEqual({ remaining: 1 });
   });
 
   it('keeps a remaining amount larger than the plan credits', () => {

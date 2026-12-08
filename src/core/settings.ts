@@ -88,7 +88,8 @@ export function normalizeSettings(raw: unknown, providers: Provider[]): Settings
         subscription && typeof s.resetAnchor === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.resetAnchor) ? s.resetAnchor : undefined,
       resetCycle: subscription ? (s.resetCycle === 'monthly' || s.resetCycle === 'days30' ? s.resetCycle : def.resetCycle) : undefined,
       resetAlert: bool(s.resetAlert, def.resetAlert),
-      lowAmount: subscription ? undefined : positive(s.lowAmount),
+      // 0 is a real choice (alert only when nothing is left); only an empty field turns it off.
+      lowAmount: !subscription && typeof s.lowAmount === 'number' && Number.isFinite(s.lowAmount) && s.lowAmount >= 0 ? s.lowAmount : undefined,
     };
   }
   return out;

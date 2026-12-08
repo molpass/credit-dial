@@ -7,7 +7,8 @@
 //   default      an empty folder: first run, choosing services, order, key entry, removing.
 //                The key typed is a made-up string; the service rejects it and nothing is spent.
 //   --real-copy  a copy of the user's data folder: the cards with real values. The copy is
-//                deleted afterwards. Nothing is typed, logged in or logged out.
+//                deleted afterwards. Nothing is typed, logged in or logged out, and OAuth tokens
+//                are not refreshed (CREDIT_DIAL_NO_TOKEN_REFRESH).
 import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -34,7 +35,8 @@ const readData = (name) => (existsSync(join(dataDir, name)) ? JSON.parse(readFil
 const electron = createRequire(import.meta.url)('electron');
 const app = spawn(electron, ['.', '--show', `--remote-debugging-port=${PORT}`], {
   cwd: root,
-  env: { ...process.env, CREDIT_DIAL_DATA_DIR: dataDir },
+  // The copy never refreshes an OAuth token, so the logins of the user's own app stay valid.
+  env: { ...process.env, CREDIT_DIAL_DATA_DIR: dataDir, ...(realCopy ? { CREDIT_DIAL_NO_TOKEN_REFRESH: '1' } : {}) },
   stdio: 'ignore',
 });
 let exited = false;

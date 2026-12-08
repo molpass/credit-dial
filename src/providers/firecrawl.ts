@@ -30,8 +30,8 @@ export const firecrawl: Provider = {
     return {
       remaining,
       limit: plan !== undefined && plan > 0 ? plan : undefined,
-      // Without the start of the period the end is the only date there is.
-      resetAt: start === undefined ? end : undefined,
+      // The end of the period alone is not a reset date: on yearly billing it is a year away.
+      // Without both ends the reset is left to observation, or shown as unknown.
       periodStart: end === undefined ? undefined : start,
       periodEnd: start === undefined ? undefined : end,
     };
