@@ -50,6 +50,7 @@ export class Engine {
   private settingsFile: string;
   private stateFile: string;
   private running?: Promise<void>;
+  private again = false;
 
   constructor(
     dir: string,
@@ -91,26 +92,50 @@ export class Engine {
     const trimmed = key.trim();
     if (!trimmed || !providers.some((p) => p.id === id && p.auth.kind === 'apiKey')) throw new Error('invalid key');
     this.secrets.set(`key.${id}`, trimmed);
+    this.forget(id);
   }
 
-  /** Removes the API key or logs out, and forgets the last values of that provider. */
+  /** Removes the API key or logs out. */
   clearSecret(id: string): void {
     this.secrets.delete(`key.${id}`);
     this.sessions.get(id)?.logout();
-    this.states.set(id, { loading: false });
-    this.persist();
-    this.onChange(this.cards());
+    this.forget(id);
   }
 
   async login(id: string): Promise<void> {
     const session = this.sessions.get(id);
     if (!session) throw new Error('unknown provider');
     await session.login(LOGIN_TIMEOUT_MS);
+    this.forget(id);
   }
 
-  /** One refresh at a time: a second call while one runs waits for the same run. */
-  refreshAll(): Promise<void> {
-    this.running ??= this.refreshNow().finally(() => {
+  /**
+   * The key or login of a provider changed, so it may be another account: drop the last values
+   * and the record of sent alerts, which belong to the previous account.
+   */
+  private forget(id: string): void {
+    this.states.set(id, { loading: false });
+    for (const key of Object.keys(this.sent)) if (key.startsWith(`${id}:`)) delete this.sent[key];
+    this.persist();
+    this.onChange(this.cards());
+  }
+
+  /**
+   * One refresh at a time: a call while one runs waits for the same run. After a key, login or
+   * settings change pass `afterChange`, so that a run already in flight is followed by another
+   * one; the run in flight may have looked at that provider before the change.
+   */
+  refreshAll(afterChange = false): Promise<void> {
+    if (this.running) {
+      if (afterChange) this.again = true;
+      return this.running;
+    }
+    this.running = (async () => {
+      do {
+        this.again = false;
+        await this.refreshNow();
+      } while (this.again);
+    })().finally(() => {
       this.running = undefined;
     });
     return this.running;
@@ -143,7 +168,10 @@ export class Engine {
         }
         raw = await p.fetchRaw({ callTool: (name, args) => session.callTool(name, args), fetch });
       }
-      state.usage = p.parse(raw);
+      const usage = p.parse(raw);
+      // The key or login changed while this query was running: the answer is the old account's.
+      if (this.states.get(p.id) !== state) return;
+      state.usage = usage;
       state.fetchedAt = Date.now();
       state.error = undefined;
       this.checkAlerts(p, state.usage, state.fetchedAt);

@@ -62,6 +62,18 @@ describe('low (default: 10% or less left)', () => {
   });
 });
 
+describe('thresholds that are not exact in binary floating point', () => {
+  it('fires reset soon at exactly 29% (0.29 * 100 is 28.999999999999996)', () => {
+    const custom = { ...thresholds, resetMinPercent: 29 };
+    expect(activeAlerts(input({ resetAt: NOW + DAY, ratio: 29 / 100, thresholds: custom }))).toEqual(['resetSoon']);
+  });
+
+  it('fires low at exactly 7% (0.07 * 100 is 7.000000000000001)', () => {
+    const custom = { ...thresholds, lowPercent: 7 };
+    expect(activeAlerts(input({ ratio: 7 / 100, thresholds: custom }))).toEqual(['low']);
+  });
+});
+
 describe('plan credits used up', () => {
   it('fires when plan credits are 0 and purchased credits remain', () => {
     expect(activeAlerts(input({ ratio: undefined, planRemaining: 0, purchasedRemaining: 37 }))).toEqual(['planDepleted']);
@@ -103,6 +115,19 @@ describe('once per reset cycle', () => {
     const sent = {};
     dueAlerts(input({ ratio: 0.05 }), sent);
     expect(sent).toEqual({});
+  });
+
+  it('sends again without a known reset time once the balance has recovered', () => {
+    const first = dueAlerts(input({ ratio: 0.05, resetAt: undefined }), {});
+    const recovered = dueAlerts(input({ ratio: 0.9, resetAt: undefined }), first.sent);
+    expect(recovered.due).toEqual([]);
+    expect(dueAlerts(input({ ratio: 0.05, resetAt: undefined }), recovered.sent).due).toEqual(['low']);
+  });
+
+  it('does not send again in a known cycle after the balance recovered', () => {
+    const first = dueAlerts(input({ ratio: 0.05 }), {});
+    const recovered = dueAlerts(input({ ratio: 0.9 }), first.sent);
+    expect(dueAlerts(input({ ratio: 0.05 }), recovered.sent).due).toEqual([]);
   });
 
   it('sends once when the reset time is unknown', () => {

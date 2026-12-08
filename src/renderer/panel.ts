@@ -1,13 +1,13 @@
 import type { Api, CardView, Lang } from '../shared/types';
+import { footerKind, resetLabel } from './format.js';
 
 const api = (window as unknown as { creditDial: Api }).creditDial;
-const DAY_MS = 86_400_000;
 
 let lang: Lang = 'en';
 let s: Record<string, string> = {};
 let cards: CardView[] = [];
 let pageIndex = 0;
-let pageSize = Infinity;
+let pageSize = 1;
 
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
 const fmt = (template: string, values: Record<string, string | number>) =>
@@ -22,14 +22,15 @@ function el(tag: string, className?: string, text?: string): HTMLElement {
 
 const number = (n: number) => n.toLocaleString(lang, { maximumFractionDigits: 1 });
 
-function resetText(resetAt: number | undefined, now: number): string {
-  if (resetAt === undefined) return s.resetUnknown;
-  const days = Math.max(0, Math.ceil((resetAt - now) / DAY_MS));
+function resetText(resetAt: number, now: number): string {
+  const label = resetLabel(resetAt, now);
   const at = new Date(resetAt);
   // A date in another year needs the year, or "Dec 9" a year from now reads as today.
   const year = at.getFullYear() === new Date(now).getFullYear() ? undefined : 'numeric';
   const date = at.toLocaleDateString(lang, { year, month: 'short', day: 'numeric' });
-  const lead = resetAt - now < DAY_MS / 2 ? s.resetsToday : days === 1 ? s.resetsIn1 : fmt(s.resetsIn, { n: days });
+  // A reset time in the past is a value kept from before a failed check: print the date alone.
+  if (label.kind === 'past') return date;
+  const lead = label.kind === 'today' ? s.resetsToday : label.n === 1 ? s.resetsIn1 : fmt(s.resetsIn, { n: label.n });
   return `${lead} · ${date}`;
 }
 
@@ -92,7 +93,9 @@ function renderCard(card: CardView, now: number): HTMLElement {
   }
 
   const bottom = el('div', 'row small');
-  const left = card.remaining === undefined ? '' : card.limit === undefined ? s.quotaUnknown : resetText(card.resetAt, now);
+  const footer = footerKind(card);
+  const left =
+    footer === 'reset' ? resetText(card.resetAt!, now) : footer === 'quotaUnknown' ? s.quotaUnknown : footer === 'resetUnknown' ? s.resetUnknown : '';
   bottom.append(el('span', undefined, left), el('span', undefined, updatedText(card)));
   root.append(bottom);
 
@@ -105,7 +108,7 @@ function draw(): void {
   const enabled = cards.filter((c) => c.enabled);
   const pages = Math.max(1, Math.ceil(enabled.length / pageSize));
   pageIndex = Math.min(pageIndex, pages - 1);
-  const shown = pageSize === Infinity ? enabled : enabled.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize);
+  const shown = enabled.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize);
   const now = Date.now();
 
   const host = $('cards');
@@ -117,18 +120,34 @@ function draw(): void {
   ($('refresh') as HTMLButtonElement).disabled = cards.some((c) => c.loading);
 }
 
-/** Draws, then shrinks the page size until the panel fits the screen, so no scroll bar is needed. */
+/** Draws the current page and makes the window as tall as that page. */
+function show(): void {
+  draw();
+  void api.resize($('root').offsetHeight);
+}
+
+/** True when every page is at most `max` pixels tall with the current page size. */
+function everyPageFits(max: number, count: number): boolean {
+  const pages = Math.max(1, Math.ceil(count / pageSize));
+  for (pageIndex = 0; pageIndex < pages; pageIndex++) {
+    draw();
+    if ($('root').offsetHeight > max) return false;
+  }
+  return true;
+}
+
+/**
+ * Shrinks the page size until every page fits the screen, so no scroll bar is needed, then shows
+ * the page the user was on. Cards differ in height, so each page is measured, not only the first.
+ */
 function render(): void {
   const max = window.screen.availHeight - 24;
-  pageSize = Infinity;
-  draw();
-  let count = cards.filter((c) => c.enabled).length;
-  while ($('root').offsetHeight > max && count > 1) {
-    count -= 1;
-    pageSize = count;
-    draw();
-  }
-  void api.resize($('root').offsetHeight);
+  const count = cards.filter((c) => c.enabled).length;
+  const keep = pageIndex;
+  pageSize = Math.max(1, count);
+  while (!everyPageFits(max, count) && pageSize > 1) pageSize -= 1;
+  pageIndex = keep;
+  show();
 }
 
 async function start(): Promise<void> {
@@ -143,11 +162,11 @@ async function start(): Promise<void> {
   $('settings').addEventListener('click', () => void api.openSettings());
   $('prev').addEventListener('click', () => {
     pageIndex = Math.max(0, pageIndex - 1);
-    draw();
+    show();
   });
   $('next').addEventListener('click', () => {
     pageIndex += 1;
-    draw();
+    show();
   });
   api.onCards((next) => {
     cards = next;

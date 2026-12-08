@@ -10,9 +10,12 @@ export interface ProviderState {
   loading: boolean;
 }
 
-/** Monthly allowance: the user's number for manual providers, otherwise what the service reports. */
+/**
+ * Monthly allowance. In order: the number the user typed (manual providers), what the service
+ * reports, the provider's fallback. The fallback must come last: it describes one plan only.
+ */
 export function effectiveLimit(provider: Provider, settings: ProviderSettings, usage: Usage): number | undefined {
-  const limit = (provider.manual ? settings.monthlyQuota : undefined) ?? usage.limit;
+  const limit = (provider.manual ? settings.monthlyQuota : undefined) ?? usage.limit ?? provider.manual?.defaultMonthlyQuota;
   return limit !== undefined && limit > 0 ? limit : undefined;
 }
 

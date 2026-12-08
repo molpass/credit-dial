@@ -1,10 +1,10 @@
 // R0 probe. Runs under Electron so it uses the same encrypted store and OAuth module as the app.
 //
 //   npm run probe -- elevenlabs | firecrawl          (keys from ELEVENLABS_API_KEY / FIRECRAWL_API_KEY)
-//   npm run probe -- higgsfield | runway [--tools] [--call <tool>] [--logout]
+//   npm run probe -- higgsfield | runway [--tools] [--balance] [--logout]
 //
 // It prints response shapes and token facts (lifetime, whether a refresh token exists). It never
-// prints keys or tokens. Only call read-only balance tools with --call.
+// prints keys or tokens. --balance runs the provider's own query; no other tool can be called.
 
 const { app, shell } = require('electron');
 const path = require('node:path');
@@ -14,11 +14,6 @@ const SERVERS = {
   runway: 'https://mcp.runwayml.com/mcp',
 };
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
-
-function arg(name) {
-  const i = process.argv.indexOf(name);
-  return i === -1 ? undefined : process.argv[i + 1];
-}
 
 async function probeApi(service) {
   const { elevenlabs } = require('../../dist/providers/elevenlabs.js');
@@ -64,14 +59,23 @@ async function probeMcp(service) {
       console.log(`- ${t.name} | readOnlyHint=${t.readOnlyHint} | ${(t.description ?? '').replace(/\s+/g, ' ').slice(0, 110)}`);
     }
   }
-  const tool = arg('--call');
-  if (tool) {
+  if (process.argv.includes('--balance')) {
+    // The probe has no way to call a tool by name: it runs the provider's own query, which calls
+    // that provider's balance tool and nothing else. Tools that generate anything spend credits.
+    const provider = require(`../../dist/providers/${service}.js`)[service];
     const started = Date.now();
-    const result = await session.callTool(tool);
-    console.log(`[probe] ${tool} took ${Date.now() - started} ms`);
+    const result = await provider.fetchRaw({
+      fetch,
+      callTool: (name, args) => {
+        console.log(`[probe] calling ${name}`);
+        return session.callTool(name, args);
+      },
+    });
+    console.log(`[probe] took ${Date.now() - started} ms`);
     console.log('[probe] text:');
     console.log(result.text);
     console.log('[probe] structured:', JSON.stringify(result.structured, null, 2));
+    console.log('[probe] parsed:', JSON.stringify(provider.parse(result)));
   }
   return 0;
 }

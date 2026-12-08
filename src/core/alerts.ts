@@ -15,18 +15,22 @@ export interface AlertInput {
   thresholds: Settings['alerts'];
 }
 
+const ALL_KINDS: AlertKind[] = ['resetSoon', 'planDepleted', 'low'];
+
 /** Alert kinds whose condition holds right now, without the once-per-cycle filter. */
 export function activeAlerts(input: AlertInput): AlertKind[] {
   const t = input.thresholds;
   const out: AlertKind[] = [];
+  // Percent with two decimals: 0.29 * 100 is 28.999999999999996 and would miss "29% or more".
+  const percent = input.ratio === undefined ? undefined : Math.round(input.ratio * 10_000) / 100;
   if (
     t.resetSoon &&
     input.resetAlert &&
-    input.ratio !== undefined &&
+    percent !== undefined &&
     input.resetAt !== undefined &&
     input.resetAt > input.now &&
     input.resetAt - input.now <= t.resetDays * DAY_MS &&
-    input.ratio * 100 >= t.resetMinPercent
+    percent >= t.resetMinPercent
   ) {
     out.push('resetSoon');
   }
@@ -38,7 +42,7 @@ export function activeAlerts(input: AlertInput): AlertKind[] {
   ) {
     out.push('planDepleted');
   }
-  if (t.low && input.ratio !== undefined && input.ratio * 100 <= t.lowPercent) {
+  if (t.low && percent !== undefined && percent <= t.lowPercent) {
     out.push('low');
   }
   return out;
@@ -56,7 +60,13 @@ export function dueAlerts(
   const cycle = input.resetAt ?? 0;
   const next = { ...sent };
   const due: AlertKind[] = [];
-  for (const kind of activeAlerts(input)) {
+  const active = activeAlerts(input);
+  if (input.resetAt === undefined) {
+    // No reset time means no cycle to tell apart. An alert whose condition has ended is armed
+    // again, or it would stay silent for ever after the first time.
+    for (const kind of ALL_KINDS) if (!active.includes(kind)) delete next[`${input.providerId}:${kind}`];
+  }
+  for (const kind of active) {
     const key = `${input.providerId}:${kind}`;
     if (next[key] === cycle) continue;
     next[key] = cycle;

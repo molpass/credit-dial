@@ -47,6 +47,18 @@ describe('toCard', () => {
     expect(card.purchasedRemaining).toBe(34);
   });
 
+  it('uses the allowance Runway reports for another plan when the user typed none', () => {
+    const usage = { plan: 'Standard', remaining: 100, planRemaining: 100, purchasedRemaining: 0, limit: 625 };
+    const card = toCard(runway, defaults.providers.runway, { usage, loading: false }, NOW);
+    expect(card.limit).toBe(625);
+    expect(card.ratio).toBeCloseTo(0.16);
+  });
+
+  it('falls back to the Runway Pro allowance only when the response has none', () => {
+    const usage = { remaining: 1200, planRemaining: 1200, purchasedRemaining: 0 };
+    expect(toCard(runway, defaults.providers.runway, { usage, loading: false }, NOW).limit).toBe(2250);
+  });
+
   it('lets the typed Runway allowance override the reported one and resets at 00:00 UTC', () => {
     const settings = { ...defaults.providers.runway, monthlyQuota: 2400, resetAnchor: '2026-01-09' };
     const usage = { remaining: 1200, planRemaining: 1200, purchasedRemaining: 0, limit: 2250 };
@@ -71,7 +83,10 @@ describe('settings', () => {
   it('has the documented defaults', () => {
     expect(defaults.refreshMinutes).toBe(30);
     expect(defaults.alerts).toMatchObject({ resetDays: 3, resetMinPercent: 30, lowPercent: 10 });
-    expect(defaults.providers.runway.monthlyQuota).toBe(2250);
+    // 2,250 is the fallback of the provider, not a stored setting: a stored value would override
+    // what Runway reports for the user's real plan.
+    expect(defaults.providers.runway.monthlyQuota).toBeUndefined();
+    expect(runway.manual?.defaultMonthlyQuota).toBe(2250);
     expect(defaults.providers.runway.resetCycle).toBe('monthly');
     expect(defaults.providers.higgsfield.monthlyQuota).toBeUndefined();
     expect(defaults.providers.higgsfield.resetCycle).toBe('days30');

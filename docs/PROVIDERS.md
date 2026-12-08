@@ -14,7 +14,7 @@ For an MCP server, call only a tool that reads the balance. Tools that create or
 npm run build
 npx electron tools/probe/run.cjs <id>                    # API-key provider, key from the environment
 npx electron tools/probe/run.cjs <id> --tools            # MCP provider: log in and list the tools
-npx electron tools/probe/run.cjs <id> --call <tool>      # MCP provider: call one read-only tool
+npx electron tools/probe/run.cjs <id> --balance          # MCP provider: run the provider's own balance query
 ```
 
 ## 2. Write the module

@@ -2,6 +2,7 @@
 //   1. npx electron . --show --remote-debugging-port=9333
 //   2. node tools/ui-check/auth.mjs <provider name, e.g. Runway> [seconds to wait for the login]
 // Log in opens the browser; a person may have to approve there. It never reads tokens.
+// Do not touch the settings window while this runs: the checks read whatever tab is open.
 import { connect, sleep, waitForTarget } from './cdp.mjs';
 
 const name = process.argv[2];
@@ -18,26 +19,50 @@ const panel = await connect(await waitForTarget('panel.html'));
 await panel.click('#settings');
 const settings = await connect(await waitForTarget('settings.html'));
 await sleep(1000);
+const strings = (await panel.eval(`window.creditDial.getStrings()`)).strings;
 
 const index = await settings.eval(`[...document.querySelectorAll('#nav button')].findIndex((b) => b.textContent === ${JSON.stringify(name)})`);
 if (index < 0) throw new Error(`no settings tab named ${name}`);
 await settings.click(`#nav button:nth-of-type(${index + 1})`);
 await sleep(300);
 
-const logoutEnabled = () => settings.eval(`!document.querySelectorAll('#fields .inline button')[1].disabled`);
-const card = () => panel.eval(`[...document.querySelectorAll('.card')].map((c) => c.innerText.replace(/\\n+/g, ' | ')).find((t) => t.startsWith(${JSON.stringify(name)}))`);
-const hasError = () => panel.eval(`[...document.querySelectorAll('.card')].some((c) => c.querySelector('.name').textContent === ${JSON.stringify(name)} && c.querySelector('.error'))`);
+/** The provider's tab must still be the open one, or the button checks below read another tab. */
+const onTab = () => settings.eval(`document.querySelector('#heading').textContent === ${JSON.stringify(name)}`);
+const logoutEnabled = async () => (await onTab()) && settings.eval(`!document.querySelectorAll('#fields .inline button')[1].disabled`);
+
+/** State of the provider's card: undefined when the card is not on the page. */
+const cardState = () =>
+  panel.eval(`(() => {
+    const c = [...document.querySelectorAll('.card')].find((c) => c.querySelector('.name').textContent === ${JSON.stringify(name)});
+    if (!c) return undefined;
+    return {
+      text: c.innerText.replace(/\\n+/g, ' | '),
+      amount: c.querySelector('.amount')?.firstChild?.textContent ?? null,
+      error: c.querySelector('.error')?.textContent ?? null,
+      loading: c.innerText.includes(${JSON.stringify(strings.loading)}),
+    };
+  })()`);
+
+/** Presses Refresh and waits until the card exists and is no longer loading. */
+async function settledCard() {
+  await panel.click('#refresh');
+  for (let i = 0; i < 60; i++) {
+    await sleep(500);
+    const state = await cardState();
+    if (state && !state.loading) return state;
+  }
+  return await cardState();
+}
 
 check('logged in before the test', await logoutEnabled());
-console.log(`  card: ${await card()}`);
+let state = await settledCard();
+check('card shows an amount before the test', !!state?.amount, state?.text);
 
 await settings.click('#fields .inline button:nth-of-type(2)');
 await sleep(1000);
-check('log out button removes the login', !(await logoutEnabled()));
-await panel.click('#refresh');
-await sleep(3000);
-check('card asks for a login after log out', await hasError());
-console.log(`  card: ${await card()}`);
+check('log out button removes the login', (await onTab()) && !(await logoutEnabled()));
+state = await settledCard();
+check('card asks for a login after log out', state?.error === strings.errLoginRequired && !state.amount, state?.text);
 
 await settings.click('#fields .inline button:nth-of-type(1)');
 console.log(`  waiting up to ${waitSeconds}s for the browser login`);
@@ -47,9 +72,8 @@ for (let i = 0; i < waitSeconds && !ok; i++) {
   ok = await logoutEnabled().catch(() => false);
 }
 check('log in button completes a login', ok);
-await sleep(5000);
-check('card shows values again after log in', ok && !(await hasError()));
-console.log(`  card: ${await card()}`);
+state = await settledCard();
+check('card shows an amount again after log in', ok && !!state?.amount && !state.error, state?.text);
 
 panel.close();
 settings.close();

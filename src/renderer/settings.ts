@@ -153,7 +153,10 @@ function providerFields(p: ProviderSetupView): HTMLElement[] {
   const out = [field(s.enabled, checkbox(ps.enabled, (v) => (ps.enabled = v)))];
   out.push(...(p.authKind === 'apiKey' ? keyField(p) : [loginField(p)]));
   if (p.manualQuota) {
-    out.push(field(s.monthlyQuota, numberInput(ps.monthlyQuota, 1, 100_000_000, (v) => (ps.monthlyQuota = v))));
+    const quota = numberInput(ps.monthlyQuota, 1, 100_000_000, (v) => (ps.monthlyQuota = v));
+    // Empty means "use what the service reports", with this number as the last resort.
+    if (p.defaultMonthlyQuota !== undefined) quota.placeholder = String(p.defaultMonthlyQuota);
+    out.push(field(s.monthlyQuota, quota));
     const date = el('input', { type: 'date', value: ps.resetAnchor ?? '' });
     date.addEventListener('input', () => (ps.resetAnchor = date.value || undefined));
     out.push(field(s.resetAnchor, date));

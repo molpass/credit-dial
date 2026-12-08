@@ -4,7 +4,8 @@ import type { Provider } from '../providers/types';
 export function defaultProviderSettings(p: Provider): ProviderSettings {
   return {
     enabled: true,
-    monthlyQuota: p.manual?.defaultMonthlyQuota,
+    // Only what the user typed is stored. The provider's fallback is applied in effectiveLimit.
+    monthlyQuota: undefined,
     resetAnchor: undefined,
     resetCycle: p.manual?.defaultCycle,
     resetAlert: p.resetAlertDefault,
@@ -65,8 +66,7 @@ export function normalizeSettings(raw: unknown, providers: Provider[]): Settings
     const quota = typeof s.monthlyQuota === 'number' && s.monthlyQuota > 0 ? s.monthlyQuota : undefined;
     out.providers[p.id] = {
       enabled: bool(s.enabled, def.enabled),
-      // An entry that exists without a quota means the user cleared it: do not restore the default.
-      monthlyQuota: p.manual ? (isObject(rp[p.id]) ? quota : def.monthlyQuota) : undefined,
+      monthlyQuota: p.manual ? quota : undefined,
       resetAnchor:
         p.manual && typeof s.resetAnchor === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.resetAnchor)
           ? s.resetAnchor

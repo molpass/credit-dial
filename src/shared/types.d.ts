@@ -56,6 +56,8 @@ export interface ProviderSetupView {
   name: string;
   authKind: 'apiKey' | 'mcpOAuth';
   manualQuota: boolean;
+  /** Allowance used when the user typed none and the service reports none. Shown as a hint. */
+  defaultMonthlyQuota?: number;
   hasSecret: boolean;
   keyHelpUrl?: string;
 }

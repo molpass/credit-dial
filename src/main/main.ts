@@ -169,6 +169,7 @@ function settingsView(): SettingsView {
       name: p.name,
       authKind: p.auth.kind,
       manualQuota: !!p.manual,
+      defaultMonthlyQuota: p.manual?.defaultMonthlyQuota,
       hasSecret: engine.hasSecret(p),
       keyHelpUrl: p.auth.kind === 'apiKey' ? p.auth.keyHelpUrl : undefined,
     })),
@@ -190,7 +191,7 @@ function registerIpc(): void {
       panel?.webContents.reload();
       settingsWindow?.webContents.reload();
     }
-    void engine.refreshAll();
+    void engine.refreshAll(true);
   });
   ipcMain.handle('setApiKey', (_e, id: unknown, key: unknown) => {
     if (typeof id !== 'string' || typeof key !== 'string') return false;
@@ -199,7 +200,7 @@ function registerIpc(): void {
     } catch {
       return false;
     }
-    void engine.refreshAll();
+    void engine.refreshAll(true);
     return true;
   });
   ipcMain.handle('clearSecret', (_e, id: unknown) => {
@@ -209,7 +210,7 @@ function registerIpc(): void {
     if (typeof id !== 'string') return { ok: false, error: 'invalid' };
     try {
       await engine.login(id);
-      void engine.refreshAll();
+      void engine.refreshAll(true);
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message.slice(0, 120) : 'unknown' };
