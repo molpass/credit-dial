@@ -190,6 +190,8 @@ describe('Runway card and observed reset', () => {
     expect(observedReset({ value: 2100, at: now }, { value: 2250, at }, 2250)).toBe(at);
     expect(observedReset({ value: 950, at: now }, { value: 1000, at }, 1000)).toBe(at);
     expect(observedReset({ value: 950, at: now }, { value: 950, at }, 1000)).toBeUndefined();
+    // Already above the allowance (leftover or purchased credits): a small rise is not a reset.
+    expect(observedReset({ value: 1050, at: now }, { value: 1051, at }, 1000)).toBeUndefined();
     expect(observedReset({ value: 500, at: now }, { value: 400, at }, 2250)).toBeUndefined();
     expect(observedReset(undefined, { value: 2250, at }, 2250)).toBeUndefined();
     expect(observedReset({ value: 0, at: now }, { value: 2250, at }, undefined)).toBeUndefined();

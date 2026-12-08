@@ -73,9 +73,9 @@ export function observedReset(prev: Sample | undefined, cur: Sample, limit: numb
   if (cur.value <= prev.value) return undefined;
   const reached = (value: number) => value * OBSERVE_DENOMINATOR >= limit * OBSERVE_NUMERATOR;
   if (!reached(cur.value)) return undefined;
-  // From 90% or more, only a refill to the full allowance counts: a refund of a few credits near
-  // the top is not a reset.
-  return !reached(prev.value) || cur.value >= limit ? cur.at : undefined;
+  // From 90% or more, only a refill from below the allowance up to it counts: a refund of a few
+  // credits near the top, or above the allowance (leftover or purchased credits), is not a reset.
+  return !reached(prev.value) || (prev.value < limit && cur.value >= limit) ? cur.at : undefined;
 }
 
 /**
