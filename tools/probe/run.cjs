@@ -1,0 +1,90 @@
+// R0 probe. Runs under Electron so it uses the same encrypted store and OAuth module as the app.
+//
+//   npm run probe -- elevenlabs | firecrawl          (keys from ELEVENLABS_API_KEY / FIRECRAWL_API_KEY)
+//   npm run probe -- higgsfield | runway [--tools] [--call <tool>] [--logout]
+//
+// It prints response shapes and token facts (lifetime, whether a refresh token exists). It never
+// prints keys or tokens. Only call read-only balance tools with --call.
+
+const { app, shell } = require('electron');
+const path = require('node:path');
+
+const SERVERS = {
+  higgsfield: 'https://mcp.higgsfield.ai/mcp',
+  runway: 'https://mcp.runwayml.com/mcp',
+};
+const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
+
+function arg(name) {
+  const i = process.argv.indexOf(name);
+  return i === -1 ? undefined : process.argv[i + 1];
+}
+
+async function probeApi(service) {
+  const { elevenlabs } = require('../../dist/providers/elevenlabs.js');
+  const { firecrawl } = require('../../dist/providers/firecrawl.js');
+  const provider = service === 'elevenlabs' ? elevenlabs : firecrawl;
+  const envName = service === 'elevenlabs' ? 'ELEVENLABS_API_KEY' : 'FIRECRAWL_API_KEY';
+  const apiKey = process.env[envName];
+  if (!apiKey) {
+    console.log(`[probe] ${envName} is not set`);
+    return 2;
+  }
+  const raw = await provider.fetchRaw({ apiKey, fetch });
+  console.log('[probe] raw response:');
+  console.log(JSON.stringify(raw, null, 2));
+  console.log('[probe] parsed:', JSON.stringify(provider.parse(raw)));
+  return 0;
+}
+
+async function probeMcp(service) {
+  const { McpSession } = require('../../dist/main/mcpOAuth.js');
+  const { SecretStore } = require('../../dist/main/secrets.js');
+  const store = new SecretStore(app.getPath('userData'));
+  const session = new McpSession(service, SERVERS[service], store, (url) => shell.openExternal(url));
+
+  if (process.argv.includes('--logout')) {
+    session.logout();
+    console.log('[probe] logged out');
+    return 0;
+  }
+  if (!session.hasTokens()) {
+    console.log(`[probe] opening the browser for ${service} login (waits up to 10 minutes)`);
+    await session.login(LOGIN_TIMEOUT_MS);
+    console.log('[probe] login complete');
+  } else {
+    console.log('[probe] stored tokens found: no login');
+  }
+  console.log('[probe] token info:', JSON.stringify(session.tokenInfo()));
+
+  if (process.argv.includes('--tools')) {
+    const tools = await session.listTools();
+    console.log(`[probe] tools (${tools.length}):`);
+    for (const t of tools) {
+      console.log(`- ${t.name} | readOnlyHint=${t.readOnlyHint} | ${(t.description ?? '').replace(/\s+/g, ' ').slice(0, 110)}`);
+    }
+  }
+  const tool = arg('--call');
+  if (tool) {
+    const started = Date.now();
+    const result = await session.callTool(tool);
+    console.log(`[probe] ${tool} took ${Date.now() - started} ms`);
+    console.log('[probe] text:');
+    console.log(result.text);
+    console.log('[probe] structured:', JSON.stringify(result.structured, null, 2));
+  }
+  return 0;
+}
+
+app.setPath('userData', path.join(app.getPath('appData'), 'credit-dial'));
+app.whenReady().then(async () => {
+  const service = process.argv.find((a) => ['elevenlabs', 'firecrawl', 'higgsfield', 'runway'].includes(a));
+  let code = 1;
+  try {
+    if (!service) console.log('[probe] usage: probe <elevenlabs|firecrawl|higgsfield|runway> [options]');
+    else code = service in SERVERS ? await probeMcp(service) : await probeApi(service);
+  } catch (err) {
+    console.log('[probe] FAILED:', err && err.stack ? err.stack : err);
+  }
+  app.exit(code);
+});

@@ -1,0 +1,300 @@
+:root {
+  color-scheme: light dark;
+  --bg: #eef1f4;
+  --card: #ffffff;
+  --text: #16202a;
+  --muted: #5d6a78;
+  --line: #d5dbe2;
+  --accent: #14807f;
+  --track: #dfe4ea;
+  --warn: #c93c3c;
+  --field: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14181d;
+    --card: #1e242b;
+    --text: #e6ebf0;
+    --muted: #97a3b0;
+    --line: #2e3640;
+    --accent: #3fb8b4;
+    --track: #2b333c;
+    --warn: #ef6a6a;
+    --field: #161b21;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.4 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif;
+  user-select: none;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+button {
+  white-space: nowrap;
+  font: inherit;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+button:hover {
+  border-color: var(--accent);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Panel */
+
+.panel {
+  padding: 10px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.head h1 {
+  flex: 1;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 11px;
+  margin-bottom: 8px;
+}
+
+.card:last-of-type {
+  margin-bottom: 0;
+}
+
+.row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.name {
+  font-weight: 600;
+}
+
+.plan,
+.small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.amount {
+  font-size: 19px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.unit {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.pct {
+  font-variant-numeric: tabular-nums;
+}
+
+.bar {
+  height: 6px;
+  margin: 5px 0;
+  border-radius: 3px;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.bar.low > i {
+  background: var(--warn);
+}
+
+.error {
+  color: var(--warn);
+  font-size: 12px;
+}
+
+.empty {
+  padding: 18px 6px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+/* Settings */
+
+.settings {
+  display: grid;
+  grid-template-columns: 150px 1fr;
+  height: 100vh;
+}
+
+.nav {
+  padding: 10px 8px;
+  border-right: 1px solid var(--line);
+}
+
+.nav button {
+  display: block;
+  width: 100%;
+  margin-bottom: 4px;
+  text-align: left;
+  border-color: transparent;
+  background: transparent;
+}
+
+.nav button[aria-selected='true'] {
+  background: var(--card);
+  border-color: var(--line);
+  font-weight: 600;
+}
+
+.nav .sep {
+  height: 1px;
+  margin: 6px 4px;
+  background: var(--line);
+}
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  padding: 14px 18px 12px;
+  overflow: hidden;
+}
+
+.pane h2 {
+  margin: 0 0 10px;
+  font-size: 15px;
+}
+
+.fields {
+  flex: 1;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: 150px 1fr;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+}
+
+.field > label,
+.field > span:first-child {
+  color: var(--muted);
+}
+
+.field .inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+input[type='text'],
+input[type='password'],
+input[type='number'],
+input[type='date'],
+select {
+  font: inherit;
+  color: var(--text);
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 8px;
+  min-width: 0;
+}
+
+input[type='number'] {
+  width: 110px;
+}
+
+input[type='password'] {
+  flex: 1;
+}
+
+input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.foot .status {
+  flex: 1;
+  text-align: right;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  .primary {
+    color: #0d1215;
+  }
+}

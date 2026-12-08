@@ -1,0 +1,14 @@
+{
+  "tier": "creator",
+  "character_count": 20500,
+  "character_limit": 121000,
+  "can_extend_character_limit": true,
+  "allowed_to_extend_character_limit": true,
+  "next_character_count_reset_unix": 1799514540,
+  "voice_limit": 30,
+  "currency": "usd",
+  "status": "active",
+  "billing_period": "annual_period",
+  "character_refresh_period": "monthly_period",
+  "current_overage": null
+}

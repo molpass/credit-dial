@@ -1,0 +1,67 @@
+# HANDOFF — 빌드 · 배포 절차와 주의 사항
+
+## 준비
+
+- Node.js 22 이상, git. 윈도우 10 · 11.
+- `npm install`
+
+## 확인
+
+```
+npm test
+npm run typecheck
+npm run lint
+```
+
+세 명령 모두 실패 0이어야 커밋한다.
+
+## 실행
+
+```
+npm run build
+npx electron . --show
+```
+
+`--show`는 시작할 때 패널을 바로 연다. 붙이지 않으면 트레이 아이콘만 생긴다.
+
+실행 중인 앱의 버튼을 눌러 보는 확인:
+
+```
+npx electron . --show --remote-debugging-port=9333
+node tools/ui-check/run.mjs <화면 사진을 둘 폴더>
+node tools/ui-check/auth.mjs Runway 120
+```
+
+- `run.mjs`: 새로 고침, 설정 열기, 탭 6개의 넘침(스크롤 막대 필요 여부) 검사, 설정 저장과 복원.
+- `auth.mjs`: 로그아웃 → 카드에 "로그인 필요" → 로그인. 로그인은 브라우저에서 사람이 승인해야 한다. 이 스크립트를 실행하는 동안 설정 창을 손으로 만지면 결과가 틀리게 나온다.
+- 트레이 아이콘 누르기와 알림 누르기는 스크립트로 확인하지 못한다. 사람이 눌러 확인한다.
+
+## 배포 파일 만들기
+
+```
+npm run dist
+```
+
+- `release/CreditDial-Setup-<버전>.exe`(설치 파일)와 `release/CreditDial-Portable-<버전>.exe`(휴대용 실행 파일)가 생긴다.
+- `release/`와 `dist/`는 커밋하지 않는다(`.gitignore`).
+- 버전은 `package.json`의 `version`이다. 올릴 때 `src/main/mcpOAuth.ts`의 클라이언트 버전 문자열도 같이 본다.
+
+## GitHub Release
+
+1. 태그 `v<버전>`으로 초안(draft) Release를 만든다.
+2. `release/`의 실행 파일 2개를 올린다.
+3. 공개(publish)는 PM이 한다.
+
+이 기기에는 `gh` CLI가 없다. git 자격 증명 관리자에 저장된 토큰으로 GitHub REST API를 호출해 만든다(토큰은 화면과 로그에 출력하지 않는다).
+
+## 주의 사항
+
+- 코드 서명이 없다. 받은 사람의 윈도우 SmartScreen이 경고를 보여 준다. README에 실행 방법이 있다.
+- 사용자 데이터 폴더는 개발 실행 · 조사 스크립트 · 배포본이 모두 `%APPDATA%\credit-dial`을 쓴다. 개발 중에 로그아웃하거나 키를 지우면 설치한 앱에서도 지워진다.
+- `safeStorage`의 동기 함수(`isEncryptionAvailable` · `encryptString` · `decryptString`)는 Electron 45에서 사용 중단 경고가 나온다. 동작은 한다. Electron을 올릴 때 비동기 함수로 바꿔야 한다.
+- OAuth 리디렉션 주소는 `http://127.0.0.1:47823/callback`으로 고정돼 있다. 포트를 바꾸면 동적 클라이언트 등록을 다시 해야 하므로 사용자가 한 번 로그아웃하고 다시 로그인해야 한다. 다른 프로그램이 47823 포트를 쓰고 있으면 로그인이 실패한다.
+- Runway는 갱신 토큰을 주지 않는다. 약 30일마다 다시 로그인해야 한다.
+- "윈도우 시작 시 자동 실행"은 배포본에서만 등록한다. 개발 실행에서는 Electron 실행 파일이 등록되므로 등록하지 않는다. 휴대용 실행 파일은 실행할 때마다 임시 폴더에 풀리므로 자동 실행 등록이 다음 부팅에 동작하지 않을 수 있다(확인하지 못했다). 자동 실행을 쓰려면 설치 파일을 쓴다.
+- ElevenLabs는 키가 아닌 값(예: 키 ID)을 보내면 HTTP 401이 아니라 400을 준다. 앱은 400 · 401 · 403을 "키 거부"로 표시한다.
+- MCP 서버의 도구 이름(`balance` · `show_plans_and_credits`)이나 응답 형식이 바뀌면 카드에 "응답 형식이 바뀌었습니다"가 나온다. `tools/probe/run.cjs <서비스> --tools`로 도구 목록을 다시 확인한다. 조회 전용 도구만 호출한다.
+- 테스트는 시간대를 `Asia/Seoul`로 고정한다(`vitest.config.mts`).

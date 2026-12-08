@@ -1,0 +1,8 @@
+{
+  "text": "Credits: 1234.5 | Plan: ultra",
+  "structured": {
+    "credits": 1234.5,
+    "subscription_plan_type": "ultra",
+    "free_gens": []
+  }
+}

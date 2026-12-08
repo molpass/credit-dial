@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'" />
+    <title>Credit Dial</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="panel" id="root">
+      <div class="head">
+        <h1 id="title">Credit Dial</h1>
+        <button id="refresh" type="button"></button>
+        <button id="settings" type="button"></button>
+      </div>
+      <div id="cards"></div>
+      <div class="pager" id="pager" hidden>
+        <button id="prev" type="button" aria-label="Previous">‹</button>
+        <span class="small" id="pageLabel"></span>
+        <button id="next" type="button" aria-label="Next">›</button>
+      </div>
+    </div>
+    <script type="module" src="panel.js"></script>
+  </body>
+</html>

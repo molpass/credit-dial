@@ -1,0 +1,22 @@
+{
+  "text": "Current plan: Pro.\nRemaining credits: ~1234 (plan: 1200, purchased: 34).\n\nIf an inline plans & credits card rendered for this response, it already shows the balance, plans, and purchase buttons.",
+  "structured": {
+    "kind": "plans_and_credits",
+    "workspaceId": 1,
+    "planName": "Pro",
+    "isFreePlan": false,
+    "credits": {
+      "unlimited": false,
+      "plan": 1200,
+      "purchased": 34,
+      "total": 1234
+    },
+    "allowance": 2284,
+    "plans": [
+      { "id": "standard", "name": "Standard", "creditsPerMonth": 625 },
+      { "id": "pro", "name": "Pro", "creditsPerMonth": 2250, "current": true },
+      { "id": "max", "name": "Max", "creditsPerMonth": 9500 }
+    ],
+    "topUp": { "available": true, "minCredits": 1000 }
+  }
+}
