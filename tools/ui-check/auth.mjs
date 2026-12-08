@@ -43,15 +43,32 @@ const cardState = () =>
     };
   })()`);
 
-/** Presses Refresh and waits until the card exists and is no longer loading. */
+/** On a small screen the cards are paged: goes to the page that holds the provider's card. */
+async function goToCardPage() {
+  const pagerShown = () => panel.eval(`!document.querySelector('#pager').hidden`);
+  if ((await cardState()) || !(await pagerShown())) return;
+  for (let i = 0; i < 20; i++) await panel.eval(`document.querySelector('#prev').click()`);
+  for (let i = 0; i < 20 && !(await cardState()); i++) {
+    await panel.eval(`document.querySelector('#next').click()`);
+    await sleep(100);
+  }
+}
+
+/**
+ * Presses Refresh and waits until the card exists and is no longer loading.
+ * Returns undefined when that does not happen in 30 seconds, which every check treats as a failure:
+ * a card that is still loading may show values from before the refresh.
+ */
 async function settledCard() {
+  await goToCardPage();
   await panel.click('#refresh');
   for (let i = 0; i < 60; i++) {
     await sleep(500);
     const state = await cardState();
     if (state && !state.loading) return state;
   }
-  return await cardState();
+  console.log('  the card did not finish loading in 30 seconds');
+  return undefined;
 }
 
 check('logged in before the test', await logoutEnabled());
@@ -62,7 +79,7 @@ await settings.click('#fields .inline button:nth-of-type(2)');
 await sleep(1000);
 check('log out button removes the login', (await onTab()) && !(await logoutEnabled()));
 state = await settledCard();
-check('card asks for a login after log out', state?.error === strings.errLoginRequired && !state.amount, state?.text);
+check('card asks for a login after log out', !!state && state.error === strings.errLoginRequired && !state.amount, state?.text);
 
 await settings.click('#fields .inline button:nth-of-type(1)');
 console.log(`  waiting up to ${waitSeconds}s for the browser login`);

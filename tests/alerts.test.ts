@@ -74,6 +74,50 @@ describe('thresholds that are not exact in binary floating point', () => {
   });
 });
 
+describe('values just outside a threshold', () => {
+  it('does not fire low at 7.004% when the threshold is 7%', () => {
+    const custom = { ...thresholds, lowPercent: 7 };
+    expect(activeAlerts(input({ ratio: 0.07004, thresholds: custom }))).toEqual([]);
+  });
+
+  it('does not fire reset soon at 28.996% when the threshold is 29%', () => {
+    const custom = { ...thresholds, resetMinPercent: 29 };
+    expect(activeAlerts(input({ resetAt: NOW + DAY, ratio: 0.28996, thresholds: custom }))).toEqual([]);
+  });
+
+  it('fires at the threshold when the ratio comes from a division', () => {
+    const custom = { ...thresholds, lowPercent: 29, resetMinPercent: 29 };
+    expect(activeAlerts(input({ resetAt: NOW + DAY, ratio: 87 / 300, thresholds: custom }))).toEqual(['resetSoon', 'low']);
+  });
+});
+
+describe('unknown reset time and the alert switch', () => {
+  it('does not send low again after the switch was turned off and on while the balance stayed low', () => {
+    const off = { ...thresholds, low: false };
+    const first = dueAlerts(input({ ratio: 0.05, resetAt: undefined }), {});
+    expect(first.due).toEqual(['low']);
+    const whileOff = dueAlerts(input({ ratio: 0.05, resetAt: undefined, thresholds: off }), first.sent);
+    expect(whileOff.due).toEqual([]);
+    expect(dueAlerts(input({ ratio: 0.05, resetAt: undefined }), whileOff.sent).due).toEqual([]);
+  });
+
+  it('does not arm low again when the ratio is unknown', () => {
+    const first = dueAlerts(input({ ratio: 0.05, resetAt: undefined }), {});
+    const unknown = dueAlerts(input({ ratio: undefined, resetAt: undefined }), first.sent);
+    expect(dueAlerts(input({ ratio: 0.05, resetAt: undefined }), unknown.sent).due).toEqual([]);
+  });
+
+  it('arms plan-depleted again only after plan credits came back', () => {
+    const depleted = { ratio: undefined, resetAt: undefined, planRemaining: 0, purchasedRemaining: 5 };
+    const first = dueAlerts(input(depleted), {});
+    expect(first.due).toEqual(['planDepleted']);
+    const off = dueAlerts(input({ ...depleted, thresholds: { ...thresholds, planDepleted: false } }), first.sent);
+    expect(dueAlerts(input(depleted), off.sent).due).toEqual([]);
+    const refilled = dueAlerts(input({ ...depleted, planRemaining: 2250 }), first.sent);
+    expect(dueAlerts(input(depleted), refilled.sent).due).toEqual(['planDepleted']);
+  });
+});
+
 describe('plan credits used up', () => {
   it('fires when plan credits are 0 and purchased credits remain', () => {
     expect(activeAlerts(input({ ratio: undefined, planRemaining: 0, purchasedRemaining: 37 }))).toEqual(['planDepleted']);

@@ -1,6 +1,8 @@
 import type { AlertKind, Settings } from '../shared/types';
 
 const DAY_MS = 86_400_000;
+/** Absorbs binary rounding of a ratio that sits exactly on a threshold (87 / 300 against 29%). */
+const EPSILON = 1e-9;
 
 export interface AlertInput {
   providerId: string;
@@ -17,35 +19,38 @@ export interface AlertInput {
 
 const ALL_KINDS: AlertKind[] = ['resetSoon', 'planDepleted', 'low'];
 
-/** Alert kinds whose condition holds right now, without the once-per-cycle filter. */
-export function activeAlerts(input: AlertInput): AlertKind[] {
+/**
+ * Whether the condition of an alert holds, ignoring the on/off switches.
+ * undefined means the values needed to decide are missing.
+ */
+function conditionHolds(kind: AlertKind, input: AlertInput): boolean | undefined {
   const t = input.thresholds;
-  const out: AlertKind[] = [];
-  // Percent with two decimals: 0.29 * 100 is 28.999999999999996 and would miss "29% or more".
-  const percent = input.ratio === undefined ? undefined : Math.round(input.ratio * 10_000) / 100;
-  if (
-    t.resetSoon &&
-    input.resetAlert &&
-    percent !== undefined &&
-    input.resetAt !== undefined &&
-    input.resetAt > input.now &&
-    input.resetAt - input.now <= t.resetDays * DAY_MS &&
-    percent >= t.resetMinPercent
-  ) {
-    out.push('resetSoon');
+  switch (kind) {
+    case 'resetSoon':
+      if (input.ratio === undefined || input.resetAt === undefined) return undefined;
+      return (
+        input.resetAt > input.now &&
+        input.resetAt - input.now <= t.resetDays * DAY_MS &&
+        input.ratio >= t.resetMinPercent / 100 - EPSILON
+      );
+    case 'planDepleted':
+      if (input.planRemaining === undefined) return undefined;
+      return input.planRemaining <= 0 && (input.purchasedRemaining ?? 0) > 0;
+    case 'low':
+      if (input.ratio === undefined) return undefined;
+      return input.ratio <= t.lowPercent / 100 + EPSILON;
   }
-  if (
-    t.planDepleted &&
-    input.planRemaining !== undefined &&
-    input.planRemaining <= 0 &&
-    (input.purchasedRemaining ?? 0) > 0
-  ) {
-    out.push('planDepleted');
-  }
-  if (t.low && percent !== undefined && percent <= t.lowPercent) {
-    out.push('low');
-  }
-  return out;
+}
+
+function switchedOn(kind: AlertKind, input: AlertInput): boolean {
+  const t = input.thresholds;
+  if (kind === 'resetSoon') return t.resetSoon && input.resetAlert;
+  return kind === 'planDepleted' ? t.planDepleted : t.low;
+}
+
+/** Alert kinds that are switched on and whose condition holds right now, without the once-per-cycle filter. */
+export function activeAlerts(input: AlertInput): AlertKind[] {
+  return ALL_KINDS.filter((kind) => switchedOn(kind, input) && conditionHolds(kind, input) === true);
 }
 
 /**
@@ -60,13 +65,13 @@ export function dueAlerts(
   const cycle = input.resetAt ?? 0;
   const next = { ...sent };
   const due: AlertKind[] = [];
-  const active = activeAlerts(input);
   if (input.resetAt === undefined) {
-    // No reset time means no cycle to tell apart. An alert whose condition has ended is armed
-    // again, or it would stay silent for ever after the first time.
-    for (const kind of ALL_KINDS) if (!active.includes(kind)) delete next[`${input.providerId}:${kind}`];
+    // No reset time means no cycle to tell apart. An alert is armed again once its condition is
+    // known to have ended (the balance recovered), or it would stay silent for ever. A switch
+    // turned off, or a value that is missing, is not the condition ending.
+    for (const kind of ALL_KINDS) if (conditionHolds(kind, input) === false) delete next[`${input.providerId}:${kind}`];
   }
-  for (const kind of active) {
+  for (const kind of activeAlerts(input)) {
     const key = `${input.providerId}:${kind}`;
     if (next[key] === cycle) continue;
     next[key] = cycle;

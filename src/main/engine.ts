@@ -91,6 +91,8 @@ export class Engine {
   setApiKey(id: string, key: string): void {
     const trimmed = key.trim();
     if (!trimmed || !providers.some((p) => p.id === id && p.auth.kind === 'apiKey')) throw new Error('invalid key');
+    // Saving the key that is already stored is the same account: keep its values and alert record.
+    if (this.secrets.get(`key.${id}`) === trimmed) return;
     this.secrets.set(`key.${id}`, trimmed);
     this.forget(id);
   }
@@ -105,8 +107,11 @@ export class Engine {
   async login(id: string): Promise<void> {
     const session = this.sessions.get(id);
     if (!session) throw new Error('unknown provider');
+    const before = session.tokenInfo()?.savedAt;
     await session.login(LOGIN_TIMEOUT_MS);
-    this.forget(id);
+    // Pressing Log in while the stored tokens still work reuses them: same account, nothing to
+    // forget. Newly saved tokens may belong to another account.
+    if (session.tokenInfo()?.savedAt !== before) this.forget(id);
   }
 
   /**

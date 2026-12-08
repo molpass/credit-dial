@@ -81,6 +81,16 @@ describe('replacing a key', () => {
     expect(alerts.filter((a) => a.providerName === 'Firecrawl' && a.kind === 'low')).toHaveLength(2);
   });
 
+  it('keeps the values and the sent alerts when the same key is saved again', async () => {
+    vi.stubGlobal('fetch', () => Promise.resolve(json(firecrawlBody(100))));
+    engine.setApiKey('firecrawl', 'fc-first');
+    await engine.refreshAll();
+    engine.setApiKey('firecrawl', ' fc-first ');
+    expect(card('firecrawl').remaining).toBe(100);
+    await engine.refreshAll();
+    expect(alerts.filter((a) => a.kind === 'low')).toHaveLength(1);
+  });
+
   it('keeps the alert quiet when the same account is checked again', async () => {
     vi.stubGlobal('fetch', () => Promise.resolve(json(firecrawlBody(100))));
     engine.setApiKey('firecrawl', 'fc-first');

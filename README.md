@@ -55,7 +55,7 @@ Open **Settings** from the panel or from the tray icon's right-click menu. Each 
 
 **ElevenLabs, Firecrawl**
 
-1. Press **Where to get a key** to open the service's API-key page and create a key. A read-only key is enough if the service offers one.
+1. Press **Where to get a key** to open the service's API-key page and create a key. For ElevenLabs the key needs the **User: Read** permission and nothing else; without it the card says the key was rejected.
 2. Paste it into the field and press **Save key**. An ElevenLabs key starts with `sk_`; the key *ID* shown in the key list is not the key.
 
 ## Limits
@@ -124,7 +124,7 @@ AI 서비스 구독의 잔여 크레딧과 초기화일을 보여 주는 윈도�
 패널의 "설정" 또는 트레이 아이콘의 오른쪽 버튼 메뉴에서 엽니다.
 
 - Higgsfield · Runway: "로그인"을 누르면 브라우저에 해당 서비스의 로그인 화면이 열립니다. 승인하면 카드에 값이 나옵니다. 그다음 월 제공량과 초기화 기준일을 입력합니다. Higgsfield 연간 요금제는 매달 같은 날이 아니라 30일마다 초기화합니다.
-- ElevenLabs · Firecrawl: "키 발급 페이지"에서 키를 만들어 붙여 넣고 "키 저장"을 누릅니다. ElevenLabs 키는 `sk_`로 시작합니다. 키 목록에 보이는 키 ID는 키가 아닙니다.
+- ElevenLabs · Firecrawl: "키 발급 페이지"에서 키를 만들어 붙여 넣고 "키 저장"을 누릅니다. ElevenLabs 키는 `sk_`로 시작합니다. 키 목록에 보이는 키 ID는 키가 아닙니다. ElevenLabs 키에는 "User: Read" 권한이 있어야 합니다(다른 권한은 필요 없습니다).
 
 ## 한계
 
