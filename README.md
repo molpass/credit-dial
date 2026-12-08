@@ -98,6 +98,8 @@ MIT
 
 AI 서비스 구독의 잔여 크레딧과 초기화일을 보여 주는 윈도우 트레이 앱입니다.
 
+소개 페이지: <https://zeolinex.com/lab-credit-dial/>
+
 비공식 앱입니다. Higgsfield · Runway · ElevenLabs · Firecrawl을 비롯한 어느 서비스 회사와도 제휴 관계가 없습니다. 사용자는 자기 계정으로 로그인하고, 키와 로그인 정보는 사용자의 컴퓨터에만 저장됩니다. 앱은 조회 전용 도구와 API만 호출합니다.
 
 ## 기능
