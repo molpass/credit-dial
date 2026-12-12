@@ -65,3 +65,18 @@ export function pageOf<T>(items: T[], index: number, size: number): { items: T[]
   const at = Math.min(pages - 1, Math.max(0, index));
   return { items: items.slice(at * size, (at + 1) * size), index: at, pages };
 }
+
+/**
+ * The big number of a card. When the plan credits are used up and purchased credits are left,
+ * the purchased credits are the number that matters; the plan line then shows "0 / allowance".
+ */
+export function amountView(card: { remaining?: number; limit?: number; purchasedRemaining?: number }):
+  | { big: number; kind: 'plan' }
+  | { big: number; kind: 'purchased'; plan: number; limit?: number }
+  | undefined {
+  if (card.remaining === undefined) return undefined;
+  if (card.remaining <= 0 && (card.purchasedRemaining ?? 0) > 0) {
+    return { big: card.purchasedRemaining!, kind: 'purchased', plan: card.remaining, limit: card.limit };
+  }
+  return { big: card.remaining, kind: 'plan' };
+}

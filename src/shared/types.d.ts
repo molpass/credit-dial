@@ -3,7 +3,11 @@
 export type Lang = 'en' | 'ko';
 export type ResetCycle = 'monthly' | 'days30';
 export type AlertKind = 'resetSoon' | 'planDepleted' | 'low';
-export type ErrorKind = 'noKey' | 'badKey' | 'loginRequired' | 'network' | 'parse';
+/**
+ * transient: network error, time-out, HTTP 5xx or 429; the app tries again by itself.
+ * other: any other failure; `CardView.errorDetail` names it.
+ */
+export type ErrorKind = 'noKey' | 'badKey' | 'loginRequired' | 'transient' | 'parse' | 'other';
 export type Unit = 'credits' | 'characters' | 'usd';
 /** subscription: a monthly allowance that resets. prepaid: a balance that only goes down. */
 export type ProviderGroup = 'subscription' | 'prepaid';
@@ -35,6 +39,8 @@ export interface Settings {
   /** Minutes between automatic refreshes. 0 turns it off. */
   refreshMinutes: number;
   launchAtLogin: boolean;
+  /** Look for a new version on GitHub once a day. */
+  updateCheck: boolean;
   alerts: {
     resetSoon: boolean;
     resetDays: number;
@@ -69,6 +75,10 @@ export interface CardView {
   resetSource?: Source;
   fetchedAt?: number;
   error?: ErrorKind;
+  /** Short code of an `other` error: an OAuth error code, an HTTP status or an error name. */
+  errorDetail?: string;
+  /** The reset time has passed and the plan credits have not come back yet. */
+  pendingGrant?: 'waiting' | 'check';
   loading: boolean;
 }
 
@@ -96,6 +106,13 @@ export interface SettingsView {
   version: string;
   /** No settings were ever saved on this computer: the window opens on the service list. */
   firstRun: boolean;
+  /** A newer published version, if one was found. */
+  update?: UpdateInfo;
+}
+
+export interface UpdateInfo {
+  version: string;
+  url: string;
 }
 
 export interface Api {
@@ -113,4 +130,7 @@ export interface Api {
   login(id: string): Promise<{ ok: boolean; error?: string }>;
   resize(height: number): Promise<void>;
   openExternal(url: string): Promise<void>;
+  /** A newer published version, if one was found. */
+  getUpdate(): Promise<UpdateInfo | undefined>;
+  openDiagnostics(): Promise<void>;
 }

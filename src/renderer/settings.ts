@@ -91,6 +91,7 @@ function generalFields(): HTMLElement[] {
       ),
     ),
     field(s.launchAtLogin, checkbox(draft.launchAtLogin, (v) => (draft.launchAtLogin = v))),
+    field(s.updateCheck, checkbox(draft.updateCheck, (v) => (draft.updateCheck = v))),
   ];
 }
 
@@ -109,11 +110,22 @@ function alertFields(): HTMLElement[] {
 function aboutFields(): HTMLElement[] {
   const link = el('button', { type: 'button', textContent: s.sourceCode });
   link.addEventListener('click', () => void api.openExternal(REPO_URL));
-  return [
-    ...[s.about1, s.about2, s.about3, s.about4].map((text) => el('p', { className: 'note', textContent: text })),
+  const diagnostics = el('button', { type: 'button', id: 'diagnostics', textContent: s.diagnostics });
+  diagnostics.addEventListener('click', () => void api.openDiagnostics());
+  const out: HTMLElement[] = [
+    ...[s.about1, s.about2, s.about3, s.about4, s.about5].map((text) => el('p', { className: 'note', textContent: text })),
     el('p', { className: 'note', textContent: fmt(s.version, { v: view.version }) }),
-    link,
   ];
+  const update = view.update;
+  if (update) {
+    const newer = el('button', { type: 'button', id: 'update', className: 'link', textContent: fmt(s.newVersion, { v: update.version }) });
+    newer.addEventListener('click', () => void api.openExternal(update.url));
+    const line = el('p', { className: 'note' });
+    line.append(newer);
+    out.push(line);
+  }
+  out.push(inline(link, diagnostics));
+  return out;
 }
 
 async function reloadView(): Promise<void> {

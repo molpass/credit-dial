@@ -10,6 +10,8 @@ export interface Learned {
   cycleCheckedAt?: number;
   /** Time of the check that saw the balance come back up (provider.observeReset). */
   observedAt?: number;
+  /** The plan credits last seen before the latest reset, to tell whether the grant has come. */
+  preReset?: { at: number; value: number };
 }
 
 /** What the app remembers about one provider between queries. */
@@ -17,6 +19,7 @@ export interface ProviderState {
   usage?: Usage;
   fetchedAt?: number;
   error?: ErrorKind;
+  errorDetail?: string;
   loading: boolean;
   learned?: Learned;
 }

@@ -18,6 +18,8 @@ const api: Api = {
   login: (id) => ipcRenderer.invoke('login', id),
   resize: (height) => ipcRenderer.invoke('resize', height),
   openExternal: (url) => ipcRenderer.invoke('openExternal', url),
+  getUpdate: () => ipcRenderer.invoke('getUpdate'),
+  openDiagnostics: () => ipcRenderer.invoke('openDiagnostics'),
 };
 
 contextBridge.exposeInMainWorld('creditDial', api);

@@ -1,13 +1,17 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, screen, shell, Tray } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, powerMonitor, screen, shell, Tray } from 'electron';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { format, resolveLang, stringsFor, type StringKey } from '../core/i18n';
 import { providers } from '../providers';
 import type { Lang, SettingsView } from '../shared/types';
 import { Engine, type AlertEvent } from './engine';
 import { SecretStore } from './secrets';
+import { UpdateChecker } from './updates';
 
 const PANEL_WIDTH = 360;
 const SETTINGS_SIZE = { width: 620, height: 460 };
+/** After waking from sleep the network may need a moment; the query waits this long. */
+const RESUME_DELAY_MS = 30_000;
 
 // One data folder for development runs, the probe and the packaged app. CREDIT_DIAL_DATA_DIR
 // points a run at another folder, so that checks never touch the user's settings, keys or logins
@@ -19,6 +23,7 @@ let panel: BrowserWindow | undefined;
 let settingsWindow: BrowserWindow | undefined;
 let engine: Engine;
 let timer: NodeJS.Timeout | undefined;
+let updates: UpdateChecker;
 let quitting = false;
 
 const asset = (name: string) => path.join(__dirname, '..', 'assets', name);
@@ -130,7 +135,6 @@ function openSettings(tab?: 'services'): void {
 }
 
 function showAlert(event: AlertEvent): void {
-  if (!Notification.isSupported()) return;
   const values = { name: event.providerName, pct: event.percent, n: event.kind === 'planDepleted' ? event.purchased : event.days };
   const keys: Record<AlertEvent['kind'], [StringKey, StringKey]> = {
     resetSoon: ['nResetSoonTitle', 'nResetSoonBody'],
@@ -138,14 +142,18 @@ function showAlert(event: AlertEvent): void {
     low: ['nLowTitle', 'nLowBody'],
   };
   const [title, body] = keys[event.kind];
-  const text =
+  let text =
     event.kind === 'low' && event.prepaid
       ? t('nLowBalanceBody', { amount: event.remaining.toLocaleString(lang(), { style: 'currency', currency: 'USD' }) })
       : t(body, values);
-  const notification = new Notification({ title: t(title, values), body: text, icon: asset('icon.png') });
-  notification.on('click', () => {
-    if (!panel?.isVisible()) togglePanel();
-  });
+  if (event.pendingGrant && (event.kind === 'low' || event.kind === 'planDepleted')) text += t('pendingSuffix');
+  notify(t(title, values), text);
+}
+
+function notify(title: string, body: string, onClick: () => void = () => (panel?.isVisible() ? undefined : togglePanel())): void {
+  if (!Notification.isSupported()) return;
+  const notification = new Notification({ title, body, icon: asset('icon.png') });
+  notification.on('click', onClick);
   notification.show();
 }
 
@@ -154,6 +162,8 @@ function applySettings(): void {
   timer = undefined;
   const minutes = engine.settings.refreshMinutes;
   if (minutes > 0) timer = setInterval(() => void engine.refreshAll(), minutes * 60_000);
+  if (engine.settings.updateCheck) updates.start();
+  else updates.stop();
   // Development runs would register the bare Electron binary, so only the packaged app registers.
   if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: engine.settings.launchAtLogin });
   tray?.setContextMenu(
@@ -172,6 +182,7 @@ function settingsView(): SettingsView {
     settings: engine.settings,
     version: app.getVersion(),
     firstRun: engine.firstRun,
+    update: engine.settings.updateCheck ? updates.latest() : undefined,
     providers: providers.map((p) => {
       const { limit, reset } = engine.resolved(p);
       return {
@@ -244,6 +255,12 @@ function registerIpc(): void {
   ipcMain.handle('openExternal', (_e, url: unknown) => {
     if (typeof url === 'string' && isHttpUrl(url)) void shell.openExternal(url);
   });
+  ipcMain.handle('getUpdate', () => (engine.settings.updateCheck ? updates.latest() : undefined));
+  ipcMain.handle('openDiagnostics', () => {
+    const file = engine.diagnosticsFile();
+    if (fs.existsSync(file)) shell.showItemInFolder(file);
+    else void shell.openPath(path.dirname(file));
+  });
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -269,8 +286,14 @@ if (!app.requestSingleInstanceLock()) {
         if (panel && !panel.isDestroyed()) panel.webContents.send('cards', cards);
       },
       showAlert,
+      { onLoginRequired: (name) => notify(t('nLoginTitle', { name }), t('nLoginBody')) },
     );
+    updates = new UpdateChecker(dir, app.getVersion(), (info) => {
+      notify(t('nUpdateTitle', { v: info.version }), t('nUpdateBody'), () => void shell.openExternal(info.url));
+      panel?.webContents.send('cards', engine.cards());
+    });
     registerIpc();
+    powerMonitor.on('resume', () => setTimeout(() => void engine.refreshAll(), RESUME_DELAY_MS));
     tray = new Tray(nativeImage.createFromPath(asset('tray.png')));
     tray.setToolTip(t('appName'));
     tray.on('click', () => togglePanel());

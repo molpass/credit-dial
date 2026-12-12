@@ -69,8 +69,8 @@ describe('toCard', () => {
   });
 
   it('keeps the last values next to an error', () => {
-    const card = toCard(firecrawl, defaults.providers.firecrawl, { usage: { remaining: 10, limit: 100 }, fetchedAt: 5, error: 'network', loading: false }, NOW);
-    expect(card).toMatchObject({ remaining: 10, fetchedAt: 5, error: 'network' });
+    const card = toCard(firecrawl, defaults.providers.firecrawl, { usage: { remaining: 10, limit: 100 }, fetchedAt: 5, error: 'transient', loading: false }, NOW);
+    expect(card).toMatchObject({ remaining: 10, fetchedAt: 5, error: 'transient' });
   });
 
   it('shows only the error when nothing was ever fetched', () => {

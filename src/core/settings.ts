@@ -20,6 +20,7 @@ export function defaultSettings(providers: Provider[]): Settings {
     lang: 'auto',
     refreshMinutes: 30,
     launchAtLogin: false,
+    updateCheck: true,
     alerts: {
       resetSoon: true,
       resetDays: 3,
@@ -65,6 +66,7 @@ export function normalizeSettings(raw: unknown, providers: Provider[]): Settings
     lang: raw.lang === 'en' || raw.lang === 'ko' ? raw.lang : 'auto',
     refreshMinutes: Math.round(num(raw.refreshMinutes, d.refreshMinutes, 0, 1440)),
     launchAtLogin: bool(raw.launchAtLogin, d.launchAtLogin),
+    updateCheck: bool(raw.updateCheck, d.updateCheck),
     alerts: {
       resetSoon: bool(a.resetSoon, d.alerts.resetSoon),
       resetDays: num(a.resetDays, d.alerts.resetDays, 0, 31),

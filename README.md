@@ -13,12 +13,16 @@ A small Windows tray app that shows how many credits are left on your AI subscri
 - You choose the services to show, and their order. A service appears once it is turned on and has a key or a login.
 - One card per service: plan, remaining amount, share of the monthly allowance left, days until the reset and its date, and the time of the last check.
 - The monthly allowance and the reset date are filled in automatically where the service allows it. Each card says where its values come from: **service** (reported by the service), **observed** (the app saw the credits come back), **estimated** (computed from the billing period), **typed** (you entered it) or **default**. A value you type always wins.
-- Runway: the big number and the bar are plan credits; purchased credits are shown on their own line.
-- Checks when you open the panel, when you press **Refresh**, and every 30 minutes (configurable, can be turned off).
+- Runway: the big number and the bar are plan credits; purchased credits are shown on their own line. When the plan credits are 0 and purchased credits are left, the big number is the purchased credits and the line below reads "Plan 0 / 2,250".
+- After the reset time, while the plan credits have not come back (below 90% of the allowance), the card says the grant has not come yet; grants can be about a day late. After 48 hours it asks you to check the reset date.
+- Checks when you open the panel, when you press **Refresh**, every 30 minutes (configurable, can be turned off), and 30 seconds after Windows wakes from sleep.
+- A temporary failure (network, time-out, server error) keeps the last values and the login, shows "Temporary error · trying again", and tries again after 1, 5 and 15 minutes.
+- When a login is needed the card shows **Log in**, which opens the browser login directly, and Windows shows one notification.
 - Windows notifications, once per billing cycle:
   - **Reset soon** — 3 days or less to the reset and 30% or more still unused. Not sent while the reset date is unknown.
   - **Plan credits used up** — Runway plan credits are 0 and purchased credits are now being spent.
   - **Running low** — 10% or less left. Not sent together with "plan credits used up".
+- Once a day the app asks GitHub for the latest release. A newer version shows a link under the cards and in **Settings → About**, and one notification per version. Nothing is downloaded or installed. Turn it off in **Settings → General**. Apart from this check the app connects only to the services you chose.
 - English and Korean. Light and dark themes follow Windows. No scroll bars: long lists are split into pages.
 - Keys and tokens are encrypted with Windows DPAPI (Electron `safeStorage`) and never leave the main process.
 
@@ -49,7 +53,7 @@ Windows 10 and 11 only.
 2. Run it. The app is **not code-signed**, so Windows SmartScreen shows "Windows protected your PC". Click **More info**, then **Run anyway**.
 3. A dial icon appears in the tray (it may be under the **^** overflow arrow). Click it to open the panel.
 
-Upgrading from 0.1: quit the old app from the tray menu, then run the new installer. Your services, keys and logins are kept.
+Upgrading from 0.1 or 0.2: quit the old app from the tray menu, then run the new installer. Your services, order, keys, logins and observed reset dates are kept.
 
 ## Set up
 
@@ -68,13 +72,14 @@ Unticking a service asks whether its saved key or login should be deleted too.
 - Higgsfield: the allowance and reset time come from your transaction list. A grant counts as the subscription's when its name contains "Subscription"; other plans or languages may name it differently. The app looks at the newest 500 transactions at most. If nothing is found the card says "Reset date unknown" and you can type the values.
 - Runway does not report the billing day. The reset date stays unknown until the app, while running, sees plan credits return to 90% or more of the allowance (two checks at most 48 hours apart), or until you type it. A date you type is taken as 00:00 UTC.
 - Runway does not issue a refresh token. The login lasts about 30 days; after that the card says "Login required".
+- Higgsfield renews its login with a refresh token that the server replaces at every renewal. If a renewal reaches the server but its answer is lost (sleep, a dropped network), sending the old token again ends the whole login. Version 0.3 retries such a renewal within seconds, renews one at a time and writes the new token before anything else; if the server still refuses, the card asks for a new login. The refresh token itself does not expire for years.
 - Firecrawl: the monthly date on a yearly plan is an estimate based on Firecrawl's billing documentation. Buying credits can look like a reset to the observation.
 - ElevenLabs rolls unused credits over (up to twice the monthly allowance), so its allowance includes them and its "reset soon" alert is off by default.
 - No auto-update, no code signing, no macOS or Linux build.
 
 ## Where data is stored
 
-`%APPDATA%\credit-dial\` — `settings.json` (settings), `state.json` (last values and what the app observed), `secrets.json` (keys and tokens, encrypted for your Windows account). Deleting the folder resets the app.
+`%APPDATA%\credit-dial\` — `settings.json` (settings), `state.json` (last values and what the app observed), `secrets.json` (keys and tokens, encrypted for your Windows account), `update.json` (the last version check), `diagnostics.log` (renewals and failed checks: time, service, result and error code only, no keys, tokens or e-mail addresses; at most 1 MB). **Settings → About → Open the diagnostic record folder** opens it. Deleting the folder resets the app.
 
 ## Build from source
 
@@ -100,6 +105,8 @@ AI 서비스 구독의 잔여 크레딧과 초기화일을 보여 주는 윈도�
 
 소개 페이지: <https://zeolinex.com/lab-credit-dial/>
 
+![패널](docs/images/panel-ko.png)
+
 비공식 앱입니다. Higgsfield · Runway · ElevenLabs · Firecrawl을 비롯한 어느 서비스 회사와도 제휴 관계가 없습니다. 사용자는 자기 계정으로 로그인하고, 키와 로그인 정보는 사용자의 컴퓨터에만 저장됩니다. 앱은 조회 전용 도구와 API만 호출합니다.
 
 ## 기능
@@ -107,11 +114,19 @@ AI 서비스 구독의 잔여 크레딧과 초기화일을 보여 주는 윈도�
 - 표시할 서비스와 카드 순서를 사용자가 정합니다. 사용으로 설정했고 키 또는 로그인이 준비된 서비스만 패널에 나옵니다.
 - 서비스마다 카드 하나: 요금제, 잔여량, 월 제공량 대비 잔여 비율, 초기화까지 남은 일수와 날짜, 마지막 조회 시각.
 - 월 제공량과 초기화일은 서비스가 허용하는 범위에서 자동으로 채웁니다. 카드에 값의 출처를 표시합니다: 서비스 제공 · 관측(앱이 크레딧이 다시 채워진 것을 확인함) · 추정(결제 기간에서 계산함) · 직접 입력 · 기본값. 직접 입력한 값이 항상 우선합니다.
-- Runway는 큰 숫자와 막대가 요금제 크레딧 기준이고, 구매 크레딧은 따로 표시합니다.
-- 패널을 열 때, "새로 고침"을 누를 때, 그리고 30분마다 조회합니다(주기를 바꾸거나 끌 수 있습니다).
+- Runway는 큰 숫자와 막대가 요금제 크레딧 기준이고, 구매 크레딧은 따로 표시합니다. 요금제 크레딧이 0이고 구매 크레딧이 있으면 큰 숫자를 구매 크레딧으로 바꾸고, 그 아래 행에 "요금제 0 / 2,250"을 적습니다.
+- 초기화 시각이 지났는데 요금제 크레딧이 다시 채워지지 않았으면(월 제공량의 90% 미만) 카드에 "아직 지급되지 않았습니다. 지급이 하루쯤 늦을 수 있습니다."를 표시합니다. 48시간이 지나도 채워지지 않으면 "초기화일을 확인해 주십시오"로 바꿉니다.
+- 패널을 열 때, "새로 고침"을 누를 때, 30분마다(주기를 바꾸거나 끌 수 있습니다), 그리고 절전에서 깨어난 30초 뒤에 조회합니다.
+- 일시적 오류(네트워크 · 시간 초과 · 서버 오류)가 나면 이전 값과 로그인을 그대로 두고 "일시적 오류 · 다시 시도 중"을 표시합니다. 1분 · 5분 · 15분 뒤에 다시 시도합니다.
+- 로그인이 필요하면 카드에 "로그인" 버튼이 나오고 윈도우 알림을 한 번 보냅니다. 버튼을 누르면 설정 화면을 거치지 않고 브라우저 로그인으로 갑니다.
 - 윈도우 알림(결제 주기마다 한 번): 초기화 임박(3일 이하 남았고 30% 이상 남음 · 초기화일을 모르면 보내지 않음) · 요금제 크레딧 소진(Runway) · 잔여 부족(10% 이하 · "요금제 크레딧 소진"과 함께 보내지 않음).
+- 하루에 한 번 GitHub에 버전을 조회합니다. 끌 수 있습니다(설정 → 일반). 그 밖에 앱이 접속하는 곳은 사용자가 고른 서비스뿐입니다. 새 버전이 있으면 패널 아래와 설정 → 정보에 링크를 표시하고, 버전마다 알림을 한 번 보냅니다. 자동으로 내려받거나 설치하지 않습니다.
 - 영어와 한국어. 밝은 테마와 어두운 테마는 윈도우 설정을 따릅니다. 스크롤 막대가 없고, 긴 목록은 페이지로 나눕니다.
 - 키와 토큰은 윈도우 DPAPI(Electron `safeStorage`)로 암호화해 저장합니다.
+
+버전 0.3에서 추가된 표시(카드에서 로그인 · 요금제 크레딧 0 · 지급 대기 · 일시적 오류)의 예시:
+
+![버전 0.3의 새 표시](docs/images/panel-ko-v03.png)
 
 ## 지원 서비스
 
@@ -138,7 +153,7 @@ AI 서비스 구독의 잔여 크레딧과 초기화일을 보여 주는 윈도�
 2. 실행합니다. 코드 서명이 없어 윈도우 SmartScreen이 "Windows의 PC 보호" 경고를 보여 줍니다. "추가 정보"를 누른 뒤 "실행"을 누릅니다.
 3. 트레이에 다이얼 모양 아이콘이 생깁니다(숨겨진 아이콘 표시 "^" 안에 있을 수 있습니다). 아이콘을 누르면 패널이 열립니다.
 
-버전 0.1에서 올릴 때: 트레이 메뉴에서 이전 앱을 끝낸 뒤 새 설치 파일을 실행합니다. 서비스 · 키 · 로그인은 그대로 유지됩니다.
+버전 0.1 · 0.2에서 올릴 때: 트레이 메뉴에서 이전 앱을 끝낸 뒤 새 설치 파일을 실행합니다. 서비스 · 순서 · 키 · 로그인 · 관측한 초기화일은 그대로 유지됩니다.
 
 ## 설정
 
@@ -157,10 +172,11 @@ AI 서비스 구독의 잔여 크레딧과 초기화일을 보여 주는 윈도�
 - Higgsfield: 월 제공량과 초기화 시각은 거래 내역에서 얻습니다. 이름에 "Subscription"이 들어간 지급 기록을 구독 지급으로 봅니다. 요금제나 언어에 따라 이름이 다를 수 있습니다. 최근 거래 500건까지만 찾습니다. 찾지 못하면 카드에 "초기화일 미상"이 나오고 값을 직접 입력할 수 있습니다.
 - Runway는 결제 기준일을 알려 주지 않습니다. 앱이 실행 중일 때 요금제 크레딧이 월 제공량의 90% 이상으로 다시 채워지는 것을 확인하거나(두 조회의 간격 48시간 이하) 날짜를 직접 입력하기 전에는 초기화일이 미상입니다. 직접 입력한 날짜는 00:00 UTC로 계산합니다.
 - Runway는 갱신 토큰을 주지 않아 약 30일마다 다시 로그인해야 합니다.
+- Higgsfield는 갱신 토큰으로 로그인을 유지합니다. 서버는 갱신할 때마다 갱신 토큰을 새것으로 바꿉니다. 갱신 요청이 서버에 닿았는데 응답을 받지 못한 경우(절전 · 네트워크 끊김) 이전 토큰을 다시 보내면 로그인 전체가 무효가 됩니다. 버전 0.3은 이런 갱신을 몇 초 안에 다시 시도하고, 갱신을 한 번에 하나만 실행하며, 새 토큰을 다음 요청보다 먼저 저장합니다. 그래도 서버가 거부하면 카드에서 다시 로그인하라고 표시합니다. 갱신 토큰 자체의 수명은 몇 년입니다.
 - Firecrawl 연간 요금제의 월 단위 날짜는 Firecrawl 결제 문서에 근거한 추정입니다. 크레딧을 구매하면 관측이 초기화로 잘못 볼 수 있습니다.
 - ElevenLabs는 쓰지 않은 크레딧을 이월하므로(월 제공량의 2배까지) 제공량에 이월분이 포함되고 "초기화 임박" 알림이 기본으로 꺼져 있습니다.
 - 자동 업데이트, 코드 서명, macOS · 리눅스 버전은 없습니다.
 
 ## 데이터 위치
 
-`%APPDATA%\credit-dial\`에 설정(`settings.json`), 마지막 값과 관측 값(`state.json`), 암호화한 키와 토큰(`secrets.json`)을 둡니다. 이 폴더를 지우면 앱이 처음 상태로 돌아갑니다.
+`%APPDATA%\credit-dial\`에 설정(`settings.json`), 마지막 값과 관측 값(`state.json`), 암호화한 키와 토큰(`secrets.json`), 마지막 버전 조회(`update.json`), 진단 기록(`diagnostics.log`)을 둡니다. 진단 기록에는 갱신과 실패한 조회의 시각 · 서비스 · 결과 · 오류 코드만 적고, 키 · 토큰 · 이메일은 적지 않습니다(최대 1MB). 설정 → 정보 → "진단 기록 폴더 열기"로 엽니다. 이 폴더를 지우면 앱이 처음 상태로 돌아갑니다.

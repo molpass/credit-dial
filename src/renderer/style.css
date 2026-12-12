@@ -159,6 +159,26 @@ select:focus-visible {
   font-size: 12px;
 }
 
+.notice {
+  color: var(--warn);
+  margin-top: 2px;
+}
+
+.row.login {
+  justify-content: flex-start;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+button.link {
+  border: none;
+  background: none;
+  padding: 0 2px;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .empty {
   padding: 18px 6px;
   text-align: center;

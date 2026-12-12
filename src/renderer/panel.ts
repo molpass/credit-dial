@@ -1,5 +1,5 @@
-import type { Api, CardView, Lang } from '../shared/types';
-import { footerKind, resetLabel, sourceText } from './format.js';
+import type { Api, CardView, Lang, UpdateInfo } from '../shared/types';
+import { amountView, footerKind, resetLabel, sourceText } from './format.js';
 
 const api = (window as unknown as { creditDial: Api }).creditDial;
 
@@ -8,6 +8,9 @@ let s: Record<string, string> = {};
 let cards: CardView[] = [];
 let pageIndex = 0;
 let pageSize = 1;
+/** Services whose browser login was started from a card, with the time it gives up. */
+const loggingIn = new Map<string, number>();
+let update: UpdateInfo | undefined;
 
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
 const fmt = (template: string, values: Record<string, string | number>) =>
@@ -53,10 +56,12 @@ function errorText(card: CardView): string | undefined {
       return s.errBadKey;
     case 'loginRequired':
       return s.errLoginRequired;
-    case 'network':
-      return s.errNetwork;
+    case 'transient':
+      return s.errTransient;
     case 'parse':
       return s.errParse;
+    case 'other':
+      return fmt(s.errOther, { e: card.errorDetail ?? '?' });
     default:
       return undefined;
   }
@@ -78,20 +83,26 @@ function renderCard(card: CardView, now: number): HTMLElement {
     mid.append(amount);
     root.append(mid);
   } else if (card.remaining !== undefined) {
+    const view = amountView(card)!;
     const mid = el('div', 'row');
-    const amount = el('span', 'amount', number(card.remaining));
-    amount.append(' ', el('span', 'unit', card.limit !== undefined ? `${s.of} ${number(card.limit)} ${s[card.unit]}` : s[card.unit]));
+    const amount = el('span', 'amount', number(view.big));
+    const unit =
+      view.kind === 'purchased' ? s.purchasedBig : card.limit !== undefined ? `${s.of} ${number(card.limit)} ${s[card.unit]}` : s[card.unit];
+    amount.append(' ', el('span', 'unit', unit));
     mid.append(amount, el('span', 'pct', card.ratio !== undefined ? `${Math.round(card.ratio * 100)}%` : ''));
     root.append(mid);
 
+    // The bar is always the plan credits against the monthly allowance.
     const bar = el('div', card.ratio !== undefined && card.ratio <= 0.1 ? 'bar low' : 'bar');
     const fill = el('i');
     fill.style.width = `${Math.round((card.ratio ?? 0) * 100)}%`;
     bar.append(fill);
     root.append(bar);
 
-    // The big number and the bar are plan credits; purchased credits are a separate amount.
-    if (card.purchasedRemaining !== undefined) {
+    if (view.kind === 'purchased') {
+      root.append(el('div', 'small', fmt(s.planLine, { a: number(view.plan), b: view.limit !== undefined ? number(view.limit) : '?' })));
+    } else if (card.purchasedRemaining !== undefined) {
+      // The big number and the bar are plan credits; purchased credits are a separate amount.
       root.append(el('div', 'small', `${s.purchasedCredits} ${number(card.purchasedRemaining)}`));
     }
   }
@@ -106,9 +117,44 @@ function renderCard(card: CardView, now: number): HTMLElement {
   const sources = sourceText(card, s);
   if (sources) root.append(el('div', 'small source', sources));
 
+  if (card.pendingGrant) root.append(el('div', 'small notice', card.pendingGrant === 'waiting' ? s.pendingWaiting : s.pendingCheck));
+
   const error = errorText(card);
   if (error) root.append(el('div', 'error', error));
+  if (card.error === 'loginRequired' && card.authKind === 'mcpOAuth') root.append(loginRow(card));
   return root;
+}
+
+/** "Log in" on the card: straight to the browser login, without the settings window. */
+function loginRow(card: CardView): HTMLElement {
+  const row = el('div', 'row login');
+  const waiting = (loggingIn.get(card.id) ?? 0) > Date.now();
+  const button = el('button', 'primary', s.login) as HTMLButtonElement;
+  button.dataset.login = card.id;
+  button.disabled = waiting;
+  button.addEventListener('click', () => void startLogin(card.id));
+  row.append(button);
+  if (waiting) row.append(el('span', 'small', s.loginCardWaiting));
+  return row;
+}
+
+const LOGIN_WAIT_MS = 10 * 60 * 1000;
+
+async function startLogin(id: string): Promise<void> {
+  loggingIn.set(id, Date.now() + LOGIN_WAIT_MS);
+  render();
+  // The login gives up by itself after 10 minutes; the card then shows the button again.
+  const timer = setTimeout(() => {
+    loggingIn.delete(id);
+    render();
+  }, LOGIN_WAIT_MS);
+  try {
+    await api.login(id);
+  } finally {
+    clearTimeout(timer);
+    loggingIn.delete(id);
+    render();
+  }
 }
 
 function draw(): void {
@@ -128,6 +174,10 @@ function draw(): void {
     empty.append(choose);
     host.append(empty);
   }
+
+  const link = $('update') as HTMLButtonElement;
+  link.hidden = !update;
+  if (update) link.textContent = fmt(s.newVersion, { v: update.version });
 
   $('pager').hidden = pages <= 1;
   $('pageLabel').textContent = fmt(s.page, { a: pageIndex + 1, b: pages });
@@ -182,11 +232,18 @@ async function start(): Promise<void> {
     pageIndex += 1;
     show();
   });
+  $('update').addEventListener('click', () => {
+    if (update) void api.openExternal(update.url);
+  });
   api.onCards((next) => {
     cards = next;
-    render();
+    void api.getUpdate().then((u) => {
+      update = u;
+      render();
+    });
   });
   cards = await api.getCards();
+  update = await api.getUpdate();
   render();
 }
 
