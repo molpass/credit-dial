@@ -326,6 +326,43 @@ describe('CD-V03 GPT review round 1 (updates)', () => {
   });
 });
 
+describe('CD-V03 GPT review round 2 (updates)', () => {
+  const body = { tag_name: 'v0.3.1', html_url: 'https://github.com/molpass/credit-dial/releases/tag/v0.3.1', draft: false, prerelease: false };
+
+  it('G20: turning the check off while the answer\'s body is still coming sends no notification', async () => {
+    let finish: (v: unknown) => void = () => undefined;
+    const res = { ok: true, json: () => new Promise((r) => (finish = r)) } as unknown as Response;
+    const shown: string[] = [];
+    const checker = new UpdateChecker(dir, '0.3.0', (i) => shown.push(i.version), (() => Promise.resolve(res)) as typeof fetch, () => t('2026-12-12T10:00:00Z'));
+    const run = checker.checkIfDue();
+    await Promise.resolve();
+    await Promise.resolve();
+    checker.stop();
+    finish(body);
+    await run;
+    expect(shown).toEqual([]);
+    expect(checker.latest()).toBeUndefined();
+  });
+
+  it('G22: a check dropped because it was turned off does not hold back the next one', async () => {
+    let answer: (r: Response) => void = () => undefined;
+    let calls = 0;
+    const fetchFn = (() => {
+      calls += 1;
+      return calls === 1 ? new Promise<Response>((r) => (answer = r)) : Promise.resolve(json(body));
+    }) as typeof fetch;
+    const shown: string[] = [];
+    const checker = new UpdateChecker(dir, '0.3.0', (i) => shown.push(i.version), fetchFn, () => t('2026-12-12T10:00:00Z'));
+    const run = checker.checkIfDue();
+    checker.stop();
+    answer(json(body));
+    await run;
+    checker.start(); // turned on again the same day
+    await vi.waitFor(() => expect(shown).toEqual(['0.3.1']));
+    checker.stop();
+  });
+});
+
 describe('diagnostic record', () => {
   it('keeps known fields and short codes only', () => {
     const record = clean({

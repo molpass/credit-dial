@@ -20,10 +20,10 @@ function memoryStore(): KeyValue & { map: Map<string, string> } {
   };
 }
 
-type Failure = 'lost' | 'network' | 503 | 'invalid_grant' | 'hang' | 'slow-network';
+type Failure = 'lost' | 'network' | 503 | 'invalid_grant' | 'hang' | 'slow-network' | 'held' | 'held-invalid';
 
 /** Clerk-like authorization server and an MCP server with one read-only tool. */
-function fakeServers(opts: { graceMs?: number; now?: () => number; onSlow?: () => void } = {}) {
+function fakeServers(opts: { graceMs?: number; now?: () => number; onSlow?: () => void; hold?: Promise<void> } = {}) {
   const now = opts.now ?? (() => Date.now());
   let serial = 0;
   const valid = new Map<string, number>(); // access token -> expiry time
@@ -71,6 +71,14 @@ function fakeServers(opts: { graceMs?: number; now?: () => number; onSlow?: () =
       if (failure === 'slow-network') {
         opts.onSlow?.();
         throw new TypeError('fetch failed');
+      }
+      if (failure === 'held' || failure === 'held-invalid') {
+        await opts.hold; // the answer comes only when the test lets it
+        if (failure === 'held-invalid') {
+          revoked = true;
+          return json(400, { error: 'invalid_grant', error_description: 'The refresh token was already used.' });
+        }
+        return json(200, issue());
       }
       if (failure === 'hang') {
         // The server rotates the token, but its answer never comes: wait until the caller gives up.
@@ -136,7 +144,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function setup(opts: { graceMs?: number; session?: SessionOptions; onSlow?: () => void } = {}) {
+function setup(opts: { graceMs?: number; session?: SessionOptions; onSlow?: () => void; hold?: Promise<void> } = {}) {
   const server = fakeServers(opts);
   vi.stubGlobal('fetch', server.fetchStub);
   const store = memoryStore();
@@ -300,5 +308,48 @@ describe('CD-V03 GPT review round 1', () => {
     await expect(session.login(1_000)).resolves.toBe(false);
     expect(opened).toEqual([]);
     expect(server.log.refreshRequests).toBe(1);
+  });
+});
+
+describe('CD-V03 GPT review round 2', () => {
+  for (const answer of ['held', 'held-invalid'] as const) {
+    it(`G23: a ${answer === 'held' ? 'good' : 'refusing'} answer that comes after a log out changes nothing`, async () => {
+      let letGo: () => void = () => undefined;
+      const hold = new Promise<void>((r) => (letGo = r));
+      const { server, store, session } = setup({ hold });
+      server.seed(store);
+      server.failures.push(answer);
+      const query = session.callTool('balance').catch((e: unknown) => e);
+      await new Promise((r) => setTimeout(r, 20));
+      session.logout();
+      letGo();
+      await query;
+      expect([...store.map.keys()]).toEqual([]);
+      expect(session.hasLogin()).toBe(false);
+    });
+  }
+
+  it('G13: no try starts after the window, even when the wait between tries ran long (sleep)', async () => {
+    let clock = 0;
+    const { server, store, session } = setup({
+      session: { now: () => clock, sleep: (ms) => Promise.resolve(void (clock += ms + 40_000)) },
+    });
+    server.seed(store);
+    server.failures.push('network', 'network');
+    await expect(session.callTool('balance')).rejects.toBeInstanceOf(TransientError);
+    expect(server.log.refreshRequests).toBe(1);
+  });
+
+  it('G21: after a log out and a new login the authorization server is looked up again', async () => {
+    const { server, store, session } = setup();
+    server.seed(store);
+    await session.callTool('balance'); // looks up and keeps the server information
+    session.logout();
+    // A new login (made here by hand) with tokens stamped by another authorization server.
+    server.seed(store);
+    const t = JSON.parse(store.get('oauth.h.tokens')!);
+    store.set('oauth.h.tokens', JSON.stringify({ ...t, issuer: 'https://auth.test/' }));
+    const cached = (session as unknown as { discovery?: unknown }).discovery;
+    expect(cached).toBeUndefined();
   });
 });

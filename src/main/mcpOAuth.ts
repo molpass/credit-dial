@@ -354,6 +354,7 @@ export class McpSession {
 
   logout(): void {
     this.generation += 1;
+    this.discovery = undefined;
     this.store.deletePrefix(this.prefix);
   }
 
@@ -389,7 +390,13 @@ export class McpSession {
     if (!tokens?.refresh_token || !clientInformation || process.env.CREDIT_DIAL_NO_TOKEN_REFRESH) throw new LoginRequiredError();
     const refreshToken = tokens.refresh_token;
     const generation = this.generation;
-    const { authorizationServerUrl, metadata, resource } = await this.discover();
+    let found = await this.discover();
+    // The server information is kept for the app's run; the service may have moved since.
+    if (typeof tokens.issuer === 'string' && !sameIssuer(tokens.issuer, found.authorizationServerUrl)) {
+      this.discovery = undefined;
+      found = await this.discover();
+    }
+    const { authorizationServerUrl, metadata, resource } = found;
     // The refresh token is a secret of the server that issued it. A service that moved to another
     // authorization server gets a new login, not the old server's token.
     if (typeof tokens.issuer === 'string' && !sameIssuer(tokens.issuer, authorizationServerUrl)) {
@@ -398,6 +405,9 @@ export class McpSession {
     }
     const deadline = this.now() + REFRESH_WINDOW_MS;
     for (let attempt = 1; ; attempt++) {
+      // Checked before every try: the wait before it may have run long (sleep, a busy computer).
+      const left = deadline - this.now();
+      if (left <= 0) throw new TransientError('refresh_window');
       let fresh: OAuthTokens;
       try {
         fresh = await refreshAuthorization(authorizationServerUrl, {
@@ -405,7 +415,7 @@ export class McpSession {
           clientInformation: JSON.parse(clientInformation) as OAuthClientInformationMixed,
           refreshToken,
           resource,
-          fetchFn: fetchWithin(Math.max(1, Math.min(this.refreshTimeoutMs, deadline - this.now()))),
+          fetchFn: fetchWithin(Math.min(this.refreshTimeoutMs, left)),
         });
       } catch (err) {
         if (generation !== this.generation) throw new LoginRequiredError(); // logged out meanwhile
@@ -545,6 +555,7 @@ export class McpSession {
       }
       const code = await waiter.code;
       await transport.finishAuth(code);
+      this.discovery = undefined; // the login looked the server up again; so does the next refresh
     } finally {
       waiter.close();
     }

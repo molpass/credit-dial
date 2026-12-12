@@ -23,6 +23,8 @@ export class UpdateChecker {
   private timer?: NodeJS.Timeout;
   /** Set by stop(): an answer that comes later is dropped. */
   private stopped = false;
+  /** A check is out; another call waits for the next hour. */
+  private checking = false;
 
   constructor(
     dir: string,
@@ -63,7 +65,9 @@ export class UpdateChecker {
   }
 
   async checkIfDue(): Promise<void> {
-    if (!checkDue(this.saved.checkedAt, this.now())) return;
+    if (this.checking || !checkDue(this.saved.checkedAt, this.now())) return;
+    this.checking = true;
+    const previous = this.saved.checkedAt;
     this.saved.checkedAt = this.now();
     try {
       const res = await this.fetchFn(RELEASES_LATEST_URL, {
@@ -71,9 +75,13 @@ export class UpdateChecker {
         signal: AbortSignal.timeout(30_000),
       });
       // Turned off while the request was out: no notification, nothing recorded as shown.
-      if (res.ok && !this.stopped) {
-        this.saved.latest = newerRelease(await res.json(), this.current);
-        const info = this.saved.latest;
+      const latest = res.ok ? newerRelease(await res.json(), this.current) : undefined;
+      if (this.stopped) {
+        // Dropped: the next check, once turned on again, is not held back by this one.
+        this.saved.checkedAt = previous;
+      } else if (res.ok) {
+        this.saved.latest = latest;
+        const info = latest;
         if (info && !this.saved.notified.includes(info.version)) {
           this.saved.notified.push(info.version);
           this.onNew(info);
@@ -81,6 +89,8 @@ export class UpdateChecker {
       }
     } catch {
       // Silent: tried again the next day.
+    } finally {
+      this.checking = false;
     }
     this.write();
   }
