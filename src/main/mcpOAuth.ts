@@ -73,6 +73,10 @@ export interface SessionEvent {
 export interface SessionOptions {
   sleep?: (ms: number) => Promise<void>;
   onEvent?: (event: SessionEvent) => void;
+  /** Clock for the refresh retry window (tests). */
+  now?: () => number;
+  /** Time limit of one refresh request (tests). */
+  refreshTimeoutMs?: number;
 }
 
 export interface ToolInfo {
@@ -92,12 +96,29 @@ const REFRESH_MARGIN_MS = 10 * 60_000;
  * short grace period (30 s by default), so the retries must end inside it.
  */
 const REFRESH_RETRY_MS = [2_000, 8_000];
+/**
+ * Every try of one refresh, waits for answers included, starts within this time of the first, so
+ * a retry with the replaced token still falls inside the grace period.
+ */
+const REFRESH_WINDOW_MS = 25_000;
+/** Time limit of one refresh request. Shorter than the window, so a lost answer leaves time for a retry. */
+const REFRESH_TIMEOUT_MS = 10_000;
 
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** fetch with a time limit, for requests the SDK sends without one. */
-function timedFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
-  return fetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+function fetchWithin(ms: number): typeof fetch {
+  return (input, init) => fetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(ms) });
+}
+const timedFetch = fetchWithin(REQUEST_TIMEOUT_MS);
+
+/** The same authorization server, written with or without a trailing slash. */
+function sameIssuer(a: string, b: string): boolean {
+  try {
+    return new URL(a).href.replace(/\/$/, '') === new URL(b).href.replace(/\/$/, '');
+  } catch {
+    return false;
+  }
 }
 
 /** True for failures that say nothing about the login: the request or its answer did not get through. */
@@ -272,6 +293,10 @@ export class McpSession {
   private discovery?: { authorizationServerUrl: string; metadata?: AuthorizationServerMetadata; resource?: URL };
   private sleep: (ms: number) => Promise<void>;
   private onEvent: (event: SessionEvent) => void;
+  private now: () => number;
+  private refreshTimeoutMs: number;
+  /** Goes up at every log out. A refresh started before a log out must not write its result. */
+  private generation = 0;
 
   constructor(
     private id: string,
@@ -285,6 +310,8 @@ export class McpSession {
     this.redirect = `http://127.0.0.1:${port}/callback`;
     this.sleep = options.sleep ?? realSleep;
     this.onEvent = options.onEvent ?? (() => undefined);
+    this.now = options.now ?? Date.now;
+    this.refreshTimeoutMs = options.refreshTimeoutMs ?? REFRESH_TIMEOUT_MS;
   }
 
   hasTokens(): boolean {
@@ -326,6 +353,7 @@ export class McpSession {
   }
 
   logout(): void {
+    this.generation += 1;
     this.store.deletePrefix(this.prefix);
   }
 
@@ -360,7 +388,15 @@ export class McpSession {
     // replaces the refresh token, which would leave the user's own app with a revoked one.
     if (!tokens?.refresh_token || !clientInformation || process.env.CREDIT_DIAL_NO_TOKEN_REFRESH) throw new LoginRequiredError();
     const refreshToken = tokens.refresh_token;
+    const generation = this.generation;
     const { authorizationServerUrl, metadata, resource } = await this.discover();
+    // The refresh token is a secret of the server that issued it. A service that moved to another
+    // authorization server gets a new login, not the old server's token.
+    if (typeof tokens.issuer === 'string' && !sameIssuer(tokens.issuer, authorizationServerUrl)) {
+      this.onEvent({ service: this.id, event: 'refresh', ok: false, kind: 'other', code: 'issuer_changed', attempt: 0 });
+      throw new LoginRequiredError();
+    }
+    const deadline = this.now() + REFRESH_WINDOW_MS;
     for (let attempt = 1; ; attempt++) {
       let fresh: OAuthTokens;
       try {
@@ -369,9 +405,10 @@ export class McpSession {
           clientInformation: JSON.parse(clientInformation) as OAuthClientInformationMixed,
           refreshToken,
           resource,
-          fetchFn: timedFetch,
+          fetchFn: fetchWithin(Math.max(1, Math.min(this.refreshTimeoutMs, deadline - this.now()))),
         });
       } catch (err) {
+        if (generation !== this.generation) throw new LoginRequiredError(); // logged out meanwhile
         if (err instanceof InvalidGrantError || err instanceof InvalidClientError || err instanceof UnauthorizedClientError) {
           this.onEvent({ service: this.id, event: 'refresh', ok: false, kind: 'rejected', code: errorCode(err), attempt });
           this.dropTokens(err instanceof InvalidGrantError ? 'tokens' : 'client');
@@ -380,10 +417,13 @@ export class McpSession {
         const transient = isTransient(err);
         this.onEvent({ service: this.id, event: 'refresh', ok: false, kind: transient ? 'transient' : 'other', code: errorCode(err), attempt });
         if (!transient) throw new AuthError(errorCode(err));
-        if (attempt > REFRESH_RETRY_MS.length) throw new TransientError(errorCode(err));
-        await this.sleep(REFRESH_RETRY_MS[attempt - 1]);
+        const wait = REFRESH_RETRY_MS[attempt - 1];
+        // Past the window the old token may already be refused; the next query tries again.
+        if (wait === undefined || this.now() + wait >= deadline) throw new TransientError(errorCode(err));
+        await this.sleep(wait);
         continue;
       }
+      if (generation !== this.generation) throw new LoginRequiredError(); // logged out meanwhile
       // Written before anything else is sent: the old refresh token no longer works.
       saveTokens(this.store, this.prefix, { ...fresh, issuer: authorizationServerUrl } as OAuthTokens);
       this.onEvent({ service: this.id, event: 'refresh', ok: true, saved: true, attempt });
@@ -413,7 +453,9 @@ export class McpSession {
   private async withClient<T>(run: (client: Client) => Promise<T>): Promise<T> {
     if (!this.hasTokens()) throw new LoginRequiredError();
     const expiresAt = this.expiresAt();
-    if (this.storedTokens()?.refresh_token && expiresAt !== undefined && expiresAt - Date.now() <= REFRESH_MARGIN_MS) {
+    // A copy that must not refresh (tools/ui-check --real-copy) uses the access token while it lasts.
+    const mayRefresh = !process.env.CREDIT_DIAL_NO_TOKEN_REFRESH;
+    if (mayRefresh && this.storedTokens()?.refresh_token && expiresAt !== undefined && expiresAt - Date.now() <= REFRESH_MARGIN_MS) {
       await this.refresh();
     } else if (this.refreshing) {
       await this.refreshing;
@@ -466,18 +508,19 @@ export class McpSession {
    * Interactive login: dynamic client registration, browser authorization, token exchange.
    * Logins run one at a time because they share the loopback port.
    */
-  login(timeoutMs: number): Promise<void> {
+  /** Resolves true when the user logged in in the browser, false when the stored login still worked. */
+  login(timeoutMs: number): Promise<boolean> {
     const run = loginQueue.then(() => this.loginNow(timeoutMs));
     loginQueue = run.catch(() => undefined);
     return run;
   }
 
-  private async loginNow(timeoutMs: number): Promise<void> {
+  private async loginNow(timeoutMs: number): Promise<boolean> {
     // Stored tokens that still work (refreshed if needed, by the one refresh path) need no login.
     if (this.hasTokens()) {
       try {
         await this.withClient(async () => undefined);
-        return;
+        return false;
       } catch (err) {
         if (!(err instanceof LoginRequiredError)) throw err;
       }
@@ -494,7 +537,7 @@ export class McpSession {
       const client = this.newClient();
       try {
         await client.connect(transport, { timeout: REQUEST_TIMEOUT_MS });
-        return; // The server needs no login.
+        return false; // The server needs no login.
       } catch (err) {
         if (!(err instanceof UnauthorizedError) || !redirected) throw err;
       } finally {
@@ -507,5 +550,6 @@ export class McpSession {
     }
     // Confirm the new tokens open a session.
     await this.withClient(async () => undefined);
+    return true;
   }
 }

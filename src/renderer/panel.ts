@@ -10,6 +10,8 @@ let pageIndex = 0;
 let pageSize = 1;
 /** Services whose browser login was started from a card, with the time it gives up. */
 const loggingIn = new Map<string, number>();
+/** Why the last login started from a card failed, until the next try. */
+const loginErrors = new Map<string, string>();
 let update: UpdateInfo | undefined;
 
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
@@ -135,6 +137,7 @@ function loginRow(card: CardView): HTMLElement {
   button.addEventListener('click', () => void startLogin(card.id));
   row.append(button);
   if (waiting) row.append(el('span', 'small', s.loginCardWaiting));
+  else if (loginErrors.has(card.id)) row.append(el('span', 'small error', fmt(s.loginFailed, { e: loginErrors.get(card.id)! })));
   return row;
 }
 
@@ -142,6 +145,7 @@ const LOGIN_WAIT_MS = 10 * 60 * 1000;
 
 async function startLogin(id: string): Promise<void> {
   loggingIn.set(id, Date.now() + LOGIN_WAIT_MS);
+  loginErrors.delete(id);
   render();
   // The login gives up by itself after 10 minutes; the card then shows the button again.
   const timer = setTimeout(() => {
@@ -149,7 +153,10 @@ async function startLogin(id: string): Promise<void> {
     render();
   }, LOGIN_WAIT_MS);
   try {
-    await api.login(id);
+    const result = await api.login(id);
+    if (!result.ok) loginErrors.set(id, result.error ?? '');
+  } catch {
+    loginErrors.set(id, '');
   } finally {
     clearTimeout(timer);
     loggingIn.delete(id);

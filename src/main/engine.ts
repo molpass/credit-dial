@@ -76,6 +76,8 @@ export class Engine {
   private again = false;
   /** Providers to query in the run that follows the one in flight; undefined means all. */
   private againOnly?: Set<string>;
+  /** The providers of the pass in flight; undefined while it covers all of them. */
+  private runningOnly?: Set<string>;
   private retries = new Map<string, { count: number; timer?: NodeJS.Timeout }>();
   private diagnostics: DiagnosticLog;
   private onLoginRequired: (providerName: string) => void;
@@ -132,7 +134,10 @@ export class Engine {
       const state = this.states.get(p.id)!;
       const card = toCard(p, this.settings.providers[p.id], state, now, this.shown(p));
       card.errorDetail = state.error === 'other' ? state.errorDetail : undefined;
-      card.pendingGrant = state.usage ? pendingGrant(p, this.settings.providers[p.id], state.usage, state.learned, now) : undefined;
+      card.pendingGrant =
+        state.usage && state.fetchedAt !== undefined
+          ? pendingGrant(p, this.settings.providers[p.id], state.usage, state.learned, now, state.fetchedAt)
+          : undefined;
       return card;
     });
   }
@@ -188,11 +193,9 @@ export class Engine {
   async login(id: string): Promise<void> {
     const session = this.sessions.get(id);
     if (!session) throw new Error('unknown provider');
-    const before = session.tokenInfo()?.savedAt;
-    await session.login(LOGIN_TIMEOUT_MS);
-    // Pressing Log in while the stored tokens still work reuses them: same account, nothing to
-    // forget. Newly saved tokens may belong to another account.
-    if (session.tokenInfo()?.savedAt !== before) this.forget(id);
+    // Pressing Log in while the stored tokens still work reuses them, renewed if needed: same
+    // account, nothing to forget. A login in the browser may be another account.
+    if (await session.login(LOGIN_TIMEOUT_MS)) this.forget(id);
   }
 
   /**
@@ -223,7 +226,9 @@ export class Engine {
 
   private run(only: Set<string> | undefined, afterChange: boolean): Promise<void> {
     if (this.running) {
-      if (afterChange) {
+      // A request for every provider while the run in flight covers only some (a retry) is not
+      // covered by that run: it follows it.
+      if (afterChange || (only === undefined && this.runningOnly !== undefined)) {
         // A request for every provider covers one for a single provider.
         if (!this.again) this.againOnly = only && new Set(only);
         else if (this.againOnly && only) for (const id of only) this.againOnly.add(id);
@@ -237,11 +242,13 @@ export class Engine {
       do {
         this.again = false;
         this.againOnly = undefined;
+        this.runningOnly = next;
         await this.refreshNow(next);
         next = this.againOnly;
       } while (this.again);
     })().finally(() => {
       this.running = undefined;
+      this.runningOnly = undefined;
     });
     return this.running;
   }
@@ -380,7 +387,7 @@ export class Engine {
         purchased: usage.purchasedRemaining ?? 0,
         remaining: usage.remaining,
         prepaid,
-        pendingGrant: pendingGrant(p, ps, usage, learned, now) !== undefined,
+        pendingGrant: pendingGrant(p, ps, usage, learned, now, now) !== undefined, // checked right after a good query
       });
     }
   }

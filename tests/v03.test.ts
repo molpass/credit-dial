@@ -151,7 +151,7 @@ describe('pending grant', () => {
   const ps = { ...defaults.providers.runway, enabled: true, resetAnchor: '2026-12-09' };
   const R = t('2027-01-09T00:00:00Z');
   const usage = (plan: number) => ({ remaining: plan + 3000, planRemaining: plan, purchasedRemaining: 3000, limit: undefined });
-  const check = (plan: number, now: number, learned = {}) => pendingGrant(runway, ps, usage(plan), learned, now);
+  const check = (plan: number, now: number, learned = {}) => pendingGrant(runway, ps, usage(plan), learned, now, now);
 
   it('reads the reset that just passed', () => {
     expect(effectiveReset(runway, ps, usage(0), {}, R - 1)?.value).toBe(R);
@@ -179,8 +179,20 @@ describe('pending grant', () => {
     expect(check(0, R + HOUR, { observedAt: R + 30 * MIN })).toBeUndefined();
   });
 
+  it('G16: is not shown before a query after the reset has worked', () => {
+    expect(pendingGrant(runway, ps, usage(0), {}, R + 9 * HOUR, R - HOUR)).toBeUndefined();
+    expect(pendingGrant(runway, ps, usage(0), {}, R + 9 * HOUR, R + HOUR)).toBe('waiting');
+  });
+
+  it('G17: an old reset date reported by the service does not keep "check the reset date" for ever', () => {
+    const el = { ...defaults.providers.elevenlabs, enabled: true };
+    const u = { remaining: 0, limit: 1000, resetAt: R };
+    expect(pendingGrant(elevenlabs, el, u, { preReset: { at: R, value: 0 } }, R + 3 * 24 * HOUR, R + 3 * 24 * HOUR)).toBe('check');
+    expect(pendingGrant(elevenlabs, el, u, { preReset: { at: R, value: 0 } }, R + 30 * 24 * HOUR, R + 30 * 24 * HOUR)).toBeUndefined();
+  });
+
   it('is never shown for a service without an allowance or a reset', () => {
-    expect(pendingGrant(elevenlabs, defaults.providers.elevenlabs, { remaining: 1 }, {}, R)).toBeUndefined();
+    expect(pendingGrant(elevenlabs, defaults.providers.elevenlabs, { remaining: 1 }, {}, R, R)).toBeUndefined();
   });
 
   it('adds "may be pending" to the alerts and remembers the balance before the reset', async () => {
@@ -209,6 +221,37 @@ describe('pending grant', () => {
     plan = 2250;
     await engine.refreshAll();
     expect(engine.cards().find((c) => c.id === 'runway')!.pendingGrant).toBeUndefined();
+  });
+});
+
+describe('CD-V03 GPT review round 1 (engine)', () => {
+  it('G15: a full refresh asked for during one service\'s retry still queries every service', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    let firecrawlFails = true;
+    let release: () => void = () => undefined;
+    const seen: string[] = [];
+    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const id = url.includes('firecrawl') ? 'firecrawl' : 'elevenlabs';
+      seen.push(id);
+      if (id === 'firecrawl' && firecrawlFails) return new Response('busy', { status: 503 });
+      if (id === 'firecrawl') await new Promise<void>((r) => (release = r));
+      return id === 'firecrawl'
+        ? json(firecrawlBody)
+        : json({ tier: 'creator', character_count: 1000, character_limit: 121000, next_character_count_reset_unix: 4102444800 });
+    });
+    const { engine } = engineWith(['firecrawl', 'elevenlabs']);
+    await engine.refreshAll();
+    firecrawlFails = false;
+    seen.length = 0;
+    await vi.advanceTimersByTimeAsync(MIN); // the retry of Firecrawl starts and waits for its answer
+    const full = engine.refreshAll(); // the usual 30-minute refresh comes meanwhile
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    release();
+    await full;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toContain('elevenlabs');
   });
 });
 
@@ -266,6 +309,20 @@ describe('new version check', () => {
     await checker.checkIfDue();
     expect(shown).toEqual(['0.3.1', '0.3.2']);
     expect(checkDue(undefined, now)).toBe(true);
+  });
+});
+
+describe('CD-V03 GPT review round 1 (updates)', () => {
+  it('G20: turning the check off while a request is out sends no notification', async () => {
+    let answer: (r: Response) => void = () => undefined;
+    const fetchFn = (() => new Promise<Response>((r) => (answer = r))) as typeof fetch;
+    const shown: string[] = [];
+    const checker = new UpdateChecker(dir, '0.3.0', (i) => shown.push(i.version), fetchFn, () => t('2026-12-12T10:00:00Z'));
+    const run = checker.checkIfDue();
+    checker.stop();
+    answer(json({ tag_name: 'v0.3.1', html_url: 'https://github.com/molpass/credit-dial/releases/tag/v0.3.1', draft: false, prerelease: false }));
+    await run;
+    expect(shown).toEqual([]);
   });
 });
 

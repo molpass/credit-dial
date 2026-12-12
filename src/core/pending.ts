@@ -22,14 +22,16 @@ export function lastReset(
   window = CHECK_WINDOW_MS,
 ): number | undefined {
   const r = effectiveReset(provider, settings, usage, learned, now - window);
-  return r !== undefined && r.value <= now ? r.value : undefined;
+  // A date the service reports is passed on as it is, and may be older than the window.
+  return r !== undefined && r.value <= now && r.value >= now - window ? r.value : undefined;
 }
 
 /**
  * The reset time has passed but the plan credits have not come back yet.
  * - waiting: up to 48 hours after the reset; grants can be a day late (Runway, 2026-12-09).
  * - check: later than that, when the app saw the balance before the reset and it has not grown.
- * Not shown when the credits were already high before the reset, or when no allowance is known.
+ * Not shown when the credits were already high before the reset, when no allowance is known, or
+ * when no query has worked since the reset (`fetchedAt`): the balance shown is then from before it.
  */
 export function pendingGrant(
   provider: Provider,
@@ -37,12 +39,13 @@ export function pendingGrant(
   usage: Usage,
   learned: Learned | undefined,
   now: number,
+  fetchedAt: number,
 ): PendingGrant | undefined {
   if (provider.group === 'prepaid') return undefined;
   const limit = effectiveLimit(provider, settings, usage, learned)?.value;
   if (limit === undefined) return undefined;
   const reset = lastReset(provider, settings, usage, learned, now);
-  if (reset === undefined) return undefined;
+  if (reset === undefined || fetchedAt < reset) return undefined;
   const before = learned?.preReset?.at === reset ? learned.preReset.value : undefined;
   const value = basis(usage);
   const refilled = (learned?.observedAt ?? -Infinity) >= reset || (before !== undefined && value > before);

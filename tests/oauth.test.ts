@@ -2,7 +2,7 @@
 // authorization server): every refresh replaces the refresh token, and sending a replaced token
 // again revokes the whole login (CD-V03 R0, docs/reports/CD-V03_사전조사_2026-12-12.md).
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LoginRequiredError, McpSession, TransientError, type KeyValue } from '../src/main/mcpOAuth';
+import { LoginRequiredError, McpSession, TransientError, type KeyValue, type SessionOptions } from '../src/main/mcpOAuth';
 
 const MCP = 'https://mcp.test/mcp';
 const AS = 'https://auth.test';
@@ -20,10 +20,10 @@ function memoryStore(): KeyValue & { map: Map<string, string> } {
   };
 }
 
-type Failure = 'lost' | 'network' | 503 | 'invalid_grant';
+type Failure = 'lost' | 'network' | 503 | 'invalid_grant' | 'hang' | 'slow-network';
 
 /** Clerk-like authorization server and an MCP server with one read-only tool. */
-function fakeServers(opts: { graceMs?: number; now?: () => number } = {}) {
+function fakeServers(opts: { graceMs?: number; now?: () => number; onSlow?: () => void } = {}) {
   const now = opts.now ?? (() => Date.now());
   let serial = 0;
   const valid = new Map<string, number>(); // access token -> expiry time
@@ -68,6 +68,15 @@ function fakeServers(opts: { graceMs?: number; now?: () => number } = {}) {
       log.refreshRequests += 1;
       const failure = failures.shift();
       if (failure === 'network') throw new TypeError('fetch failed');
+      if (failure === 'slow-network') {
+        opts.onSlow?.();
+        throw new TypeError('fetch failed');
+      }
+      if (failure === 'hang') {
+        // The server rotates the token, but its answer never comes: wait until the caller gives up.
+        issue();
+        await new Promise((_, reject) => req.signal.addEventListener('abort', () => reject(req.signal.reason), { once: true }));
+      }
       if (failure === 503) return new Response('busy', { status: 503 });
       const sent = form.get('refresh_token');
       const graceOk = previous && sent === previous.token && now() - previous.at <= (opts.graceMs ?? 0);
@@ -121,20 +130,24 @@ function fakeServers(opts: { graceMs?: number; now?: () => number } = {}) {
   };
 }
 
-const noBrowser = () => undefined;
 const noSleep = () => Promise.resolve();
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function setup(opts: { graceMs?: number } = {}) {
+function setup(opts: { graceMs?: number; session?: SessionOptions; onSlow?: () => void } = {}) {
   const server = fakeServers(opts);
   vi.stubGlobal('fetch', server.fetchStub);
   const store = memoryStore();
   const events: Record<string, unknown>[] = [];
-  const session = new McpSession('h', MCP, store, noBrowser, 47999, { sleep: noSleep, onEvent: (e) => events.push({ ...e }) });
-  return { server, store, session, events };
+  const opened: string[] = [];
+  const session = new McpSession('h', MCP, store, (u) => void opened.push(u), 47999, {
+    sleep: noSleep,
+    onEvent: (e) => events.push({ ...e }),
+    ...opts.session,
+  });
+  return { server, store, session, events, opened };
 }
 
 describe('one refresh at a time (H3)', () => {
@@ -222,5 +235,70 @@ describe('diagnostic events', () => {
     expect(events[0]).toMatchObject({ service: 'h', event: 'refresh', ok: false, kind: 'transient' });
     expect(events.at(-1)).toMatchObject({ service: 'h', event: 'refresh', ok: true, saved: true });
     expect(JSON.stringify(events)).not.toMatch(/refresh-\d|access-\d|client-1/);
+  });
+});
+
+describe('CD-V03 GPT review round 1', () => {
+  afterEach(() => {
+    delete process.env.CREDIT_DIAL_NO_TOKEN_REFRESH;
+  });
+
+  it('G13: an answer that never comes is given up on early, so the retry is still within the grace time', async () => {
+    const { server, store, session } = setup({ graceMs: 5_000, session: { refreshTimeoutMs: 100 } });
+    server.seed(store);
+    server.failures.push('hang');
+    await expect(session.callTool('balance')).resolves.toMatchObject({ text: expect.stringContaining('Credits') });
+    expect(server.revoked).toBe(false);
+  }, 3_000);
+
+  it('G13: time spent waiting for answers counts toward the retry window', async () => {
+    let clock = 0;
+    const { server, store, session } = setup({
+      onSlow: () => void (clock += 12_000),
+      session: { now: () => clock, sleep: (ms) => Promise.resolve(void (clock += ms)) },
+    });
+    server.seed(store);
+    server.failures.push('slow-network', 'slow-network', 'slow-network');
+    await expect(session.callTool('balance')).rejects.toBeInstanceOf(TransientError);
+    // 0 s: first try (12 s), 2 s wait, 14 s: second try (12 s) -> 26 s: past the 25 s window.
+    expect(server.log.refreshRequests).toBe(2);
+  });
+
+  it('G11: a refresh token is never sent to another authorization server', async () => {
+    const { server, store, session } = setup();
+    server.seed(store);
+    const t = JSON.parse(store.get('oauth.h.tokens')!);
+    store.set('oauth.h.tokens', JSON.stringify({ ...t, issuer: 'https://old-auth.test' }));
+    await expect(session.callTool('balance')).rejects.toBeInstanceOf(LoginRequiredError);
+    expect(server.log.refreshRequests).toBe(0);
+    expect(session.hasLogin()).toBe(true);
+  });
+
+  it('G12: a refresh that ends after a log out does not bring the login back', async () => {
+    const { server, store, session } = setup({ graceMs: 5_000, session: { refreshTimeoutMs: 100 } });
+    server.seed(store);
+    server.failures.push('hang');
+    const query = session.callTool('balance').catch((e: unknown) => e);
+    await new Promise((r) => setTimeout(r, 20));
+    session.logout();
+    await query;
+    expect(store.map.size).toBe(0);
+    expect(session.hasLogin()).toBe(false);
+  }, 3_000);
+
+  it('G18: a copy that must not refresh still uses an access token that has not expired', async () => {
+    process.env.CREDIT_DIAL_NO_TOKEN_REFRESH = '1';
+    const { server, store, session } = setup();
+    server.seed(store, { accessValid: true, savedAt: Date.now() - (DAY * 1000 - 9 * 60_000) });
+    await expect(session.callTool('balance')).resolves.toMatchObject({ text: expect.stringContaining('Credits') });
+    expect(server.log.refreshRequests).toBe(0);
+  });
+
+  it('G14: Log in with a working login renews it without a browser and says no new login took place', async () => {
+    const { server, store, session, opened } = setup();
+    server.seed(store, { accessValid: true, savedAt: Date.now() - (DAY * 1000 - 9 * 60_000) });
+    await expect(session.login(1_000)).resolves.toBe(false);
+    expect(opened).toEqual([]);
+    expect(server.log.refreshRequests).toBe(1);
   });
 });

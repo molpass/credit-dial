@@ -21,6 +21,8 @@ export class UpdateChecker {
   private file: string;
   private saved: Saved;
   private timer?: NodeJS.Timeout;
+  /** Set by stop(): an answer that comes later is dropped. */
+  private stopped = false;
 
   constructor(
     dir: string,
@@ -48,12 +50,14 @@ export class UpdateChecker {
   /** Checks now if a day has passed, and then every hour whether a day has passed. */
   start(): void {
     this.stop();
+    this.stopped = false;
     void this.checkIfDue();
     this.timer = setInterval(() => void this.checkIfDue(), HOUR_MS);
     this.timer.unref?.();
   }
 
   stop(): void {
+    this.stopped = true;
     clearInterval(this.timer);
     this.timer = undefined;
   }
@@ -66,7 +70,8 @@ export class UpdateChecker {
         headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'credit-dial' },
         signal: AbortSignal.timeout(30_000),
       });
-      if (res.ok) {
+      // Turned off while the request was out: no notification, nothing recorded as shown.
+      if (res.ok && !this.stopped) {
         this.saved.latest = newerRelease(await res.json(), this.current);
         const info = this.saved.latest;
         if (info && !this.saved.notified.includes(info.version)) {
