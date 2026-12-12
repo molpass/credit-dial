@@ -36,6 +36,8 @@ export interface SearchPoint {
   cursor: number;
   /** Time of the record at that position: the list grows at the top, so positions move. */
   at: number;
+  /** Time of the newest record when that search started: records after it are read first next time. */
+  top?: number;
 }
 
 export interface CycleSearch {

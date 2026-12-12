@@ -14,6 +14,8 @@ export interface Learned {
   cycleResume?: SearchPoint;
   /** The balance or the plan does not fit the stored grant and no newer grant was found: check it. */
   cycleUnsure?: boolean;
+  /** The plan when the stored grant was found; another plan after a new login means another account or plan. */
+  cyclePlan?: string;
   /** Time of the check that saw the balance come back up (provider.observeReset). */
   observedAt?: number;
   /** The plan credits last seen before the latest reset, to tell whether the grant has come. */

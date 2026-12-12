@@ -199,17 +199,28 @@ class Reader {
   }
 }
 
-type Scan = { grant: Grant; cursor: number } | 'older' | 'end';
+type Scan = { grants: Grant[]; cursor: number } | 'older' | 'end';
 
-/** Reads pages from `cursor` on until a grant, a record older than `stopAt`, or the end of the list. */
+/**
+ * What one page says: the newest grant on it (with the older ones), records older than `stopAt`,
+ * the end of the list, or nothing yet (undefined). A grant older than `stopAt` (40 days, or the
+ * stored grant) is not taken.
+ */
+function check(page: ReadPage, stopAt: number): Scan | undefined {
+  const grants = subscriptionGrants(page.items);
+  if (grants.length > 0) return grants[0].at >= stopAt ? { grants, cursor: page.cursor } : 'older';
+  if (page.last !== undefined && page.last < stopAt) return 'older';
+  if (page.items.length === 0 || page.next === undefined) return 'end';
+  return undefined;
+}
+
+/** Reads pages from `cursor` on until `check` says something. */
 async function scan(reader: Reader, cursor: number, stopAt: number, first?: ReadPage): Promise<Scan> {
   let page = first ?? (await reader.page(cursor));
   for (;;) {
-    const grants = subscriptionGrants(page.items);
-    if (grants.length > 0) return { grant: grants[0], cursor: page.cursor };
-    if (page.last !== undefined && page.last < stopAt) return 'older';
-    if (page.items.length === 0 || page.next === undefined) return 'end';
-    page = await reader.page(page.next);
+    const result = check(page, stopAt);
+    if (result !== undefined) return result;
+    page = await reader.page(page.next!);
   }
 }
 
@@ -258,43 +269,46 @@ export async function searchCycle(ctx: FetchContext, search: CycleSearch): Promi
   const { now, known } = search;
   const reader = new Reader(ctx, search.maxCalls ?? MAX_CALLS, search.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))));
   const stopAt = Math.max(now - SEARCH_BACK_MS, known ? known.anchorAt : -Infinity);
-  let found: { grant: Grant; cursor: number } | undefined;
+  let found: { grants: Grant[]; cursor: number };
+  let newest: number | undefined;
   try {
-    const top = await reader.page(0);
-    let result: Scan;
-    const topGrants = subscriptionGrants(top.items);
-    if (topGrants.length > 0) {
-      result = { grant: topGrants[0], cursor: 0 };
-    } else {
-      const jumpTo = search.hint !== undefined && search.hint > stopAt ? search.hint : search.resume && search.resume.at > stopAt ? search.resume.at : undefined;
-      if (top.next === undefined) {
-        result = 'end';
-      } else if (top.last !== undefined && top.last < stopAt) {
-        result = 'older';
-      } else {
-        const landed: Seek = jumpTo !== undefined ? await seek(reader, jumpTo, top.next) : { cursor: top.next };
-        result = landed === 'end' ? 'end' : await scan(reader, landed.cursor, stopAt, landed.page);
+    let page = await reader.page(0);
+    newest = page.first;
+    let result = check(page, stopAt);
+    // Going on after the call limit: the records made since that try come first; a grant may be among them.
+    const resume = search.resume;
+    if (result === undefined && resume?.top !== undefined) {
+      while (result === undefined && page.last !== undefined && page.last > resume.top) {
+        page = await reader.page(page.next!);
+        result = check(page, stopAt);
       }
+    }
+    if (result === undefined) {
+      const jumpTo = search.hint !== undefined && search.hint > stopAt ? search.hint : resume && resume.at > stopAt ? resume.at : undefined;
+      const landed: Seek = jumpTo !== undefined ? await seek(reader, jumpTo, page.next!) : { cursor: page.next! };
+      result = landed === 'end' ? 'end' : await scan(reader, landed.cursor, stopAt, landed.page);
     }
     if (result === 'older' || result === 'end') return { cycle: known, calls: reader.calls };
     found = result;
   } catch (err) {
     if (!(err instanceof CallLimit)) throw err;
-    return { cycle: known, resume: reader.furthest, calls: reader.calls };
+    return { cycle: known, resume: reader.furthest && { ...reader.furthest, top: newest }, calls: reader.calls };
   }
-  const grant = found.grant;
+  const grant = found.grants[0];
   if (known && grant.at === known.anchorAt) return { cycle: known, calls: reader.calls };
-  // The period: a second grant 27 to 32 days earlier, if the calls left find it.
+  // The period: a second grant within 70 days, on the page already read or found with the calls left.
+  const secondStop = Math.max(now - SECOND_BACK_MS, grant.at - 33 * DAY_MS);
   const grants = [grant];
+  const onPage = found.grants.find((g) => g.at < grant.at && g.at >= secondStop);
+  if (onPage) return { cycle: cycleFromGrants([grant, onPage]), calls: reader.calls };
   try {
-    const secondStop = Math.max(now - SECOND_BACK_MS, grant.at - 33 * DAY_MS);
-    const from = found.cursor + PAGE_SIZE > (reader.end ?? Infinity) ? undefined : found.cursor + 1;
+    const from = found.cursor + PAGE_SIZE >= (reader.end ?? Infinity) ? undefined : found.cursor + PAGE_SIZE;
     const landed = from === undefined ? 'end' : await seek(reader, grant.at - MIN_PERIOD_MS, from);
     let page = landed === 'end' ? undefined : (landed.page ?? (await reader.page(landed.cursor)));
     while (page) {
       const older = subscriptionGrants(page.items).filter((g) => g.at < grant.at);
       if (older.length > 0) {
-        grants.push(older[0]);
+        if (older[0].at >= secondStop) grants.push(older[0]);
         break;
       }
       if (page.items.length === 0 || page.next === undefined || (page.last !== undefined && page.last < secondStop)) break;

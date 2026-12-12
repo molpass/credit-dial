@@ -86,6 +86,8 @@ export class Engine {
   private retries = new Map<string, { count: number; timer?: NodeJS.Timeout }>();
   /** Record searches in flight, one per provider. They run beside the queries, not inside them. */
   private searching = new Map<string, Promise<void>>();
+  /** Goes up when a provider's key or login changes: a search started before must not write its result. */
+  private searchEpoch = new Map<string, number>();
   private appVersion?: string;
   private cycleSleep?: (ms: number) => Promise<void>;
   private diagnostics: DiagnosticLog;
@@ -223,9 +225,22 @@ export class Engine {
     // The grant found in the records is kept: a new login is usually the same account, and a search
     // through thousands of records is slow. Another account shows itself by a newer grant, another
     // plan or a balance above twice the allowance, and is searched for again (startSearch).
-    const learned = everything ? undefined : this.states.get(id)?.learned;
-    const kept: Learned | undefined = learned?.cycle ? { cycle: learned.cycle, cycleCheckedAt: learned.cycleCheckedAt, cycleVersion: learned.cycleVersion } : undefined;
+    const old = this.states.get(id);
+    const learned = everything ? undefined : old?.learned;
+    const kept: Learned | undefined = learned?.cycle
+      ? {
+          cycle: learned.cycle,
+          cycleCheckedAt: learned.cycleCheckedAt,
+          cycleVersion: learned.cycleVersion,
+          cycleUnsure: learned.cycleUnsure,
+          // The plan is kept to compare: the balance of the old login is dropped with its usage.
+          cyclePlan: learned.cyclePlan ?? old?.usage?.plan,
+        }
+      : undefined;
     this.states.set(id, { loading: false, learned: kept });
+    // A search for the old key or login may still run; its result is not this login's.
+    this.searchEpoch.set(id, (this.searchEpoch.get(id) ?? 0) + 1);
+    this.searching.delete(id);
     for (const key of Object.keys(this.sent)) if (key.startsWith(`${id}:`)) delete this.sent[key];
     this.persist();
     this.onChange(this.cards());
@@ -326,8 +341,9 @@ export class Engine {
       state.errorDetail = undefined;
       this.cancelRetry(p.id);
       delete this.sent[`${p.id}:loginRequired`];
-      this.checkAlerts(p, usage, learned, now);
+      // Alerts that need the allowance wait for a search that may change it.
       if (searchFor) this.startSearch(p, ctx, searchFor === 'unsure');
+      else this.checkAlerts(p, usage, learned, now);
     } catch (err) {
       // The previous usage and its time stay, so the card can still show the last known values.
       if (this.states.get(p.id) !== state) return;
@@ -350,12 +366,16 @@ export class Engine {
    */
   private searchReason(learned: Learned, prev: Usage | undefined, usage: Usage, before: number | undefined, now: number): 'due' | 'unsure' | undefined {
     const quota = learned.cycle?.quota;
-    const otherPlan = prev?.plan !== undefined && usage.plan !== undefined && prev.plan !== usage.plan;
+    const lastPlan = learned.cyclePlan ?? prev?.plan;
+    const otherPlan = lastPlan !== undefined && usage.plan !== undefined && lastPlan !== usage.plan;
     const tooMuch = quota !== undefined && basis(usage) > 2 * quota;
     const recent = learned.cycleCheckedAt !== undefined && now - learned.cycleCheckedAt < CYCLE_RETRY_MS;
-    if (learned.cycle && (otherPlan || (tooMuch && !(learned.cycleUnsure && recent)))) return 'unsure';
+    // Searched for that reason within the day already, and marked "check needed": not again yet.
+    if (learned.cycle && (otherPlan || tooMuch) && !(learned.cycleUnsure && recent)) return 'unsure';
     // Nothing found by another version of the app (0.3.0 read only 500 records): search again now.
     if (!learned.cycle && learned.cycleVersion !== this.appVersion) return 'due';
+    // A search cut short by its call limit goes on a day later, stored grant or not.
+    if (learned.cycleResume && (learned.cycleCheckedAt === undefined || now - learned.cycleCheckedAt >= CYCLE_RETRY_MS)) return 'due';
     return needsCycleFetch(learned, before, basis(usage), now) ? 'due' : undefined;
   }
 
@@ -365,6 +385,8 @@ export class Engine {
    */
   private startSearch(p: Provider, ctx: FetchContext, unsure: boolean): void {
     if (this.searching.has(p.id)) return;
+    const epoch = this.searchEpoch.get(p.id) ?? 0;
+    const current = () => (this.searchEpoch.get(p.id) ?? 0) === epoch;
     const startState = this.states.get(p.id)!;
     const learned = startState.learned ?? {};
     const known = learned.cycle;
@@ -372,9 +394,8 @@ export class Engine {
     const run = (async () => {
       try {
         const found = await p.fetchCycle!(ctx, { now: Date.now(), known, resume: learned.cycleResume, hint, sleep: this.cycleSleep });
+        if (!current()) return; // the key or login changed meanwhile
         const state = this.states.get(p.id)!;
-        // Removed from the list with its login meanwhile: nothing to keep.
-        if (state !== startState && state.learned === undefined) return;
         const newer = found.cycle !== undefined && found.cycle !== known;
         state.learned = {
           ...state.learned,
@@ -383,14 +404,21 @@ export class Engine {
           cycleCheckedAt: Date.now(),
           cycleVersion: this.appVersion,
           cycleResume: found.resume,
-          cycleUnsure: unsure && !newer ? true : undefined,
+          // Stays until a newer grant is found.
+          cycleUnsure: !newer && (unsure || state.learned?.cycleUnsure) ? true : undefined,
+          cyclePlan: newer || !state.learned?.cyclePlan ? (state.usage?.plan ?? state.learned?.cyclePlan) : state.learned.cyclePlan,
         };
         this.persist();
       } catch {
         // The balance is still shown. The records are tried again on a later check.
       } finally {
-        this.searching.delete(p.id);
-        this.onChange(this.cards());
+        if (current()) {
+          this.searching.delete(p.id);
+          const state = this.states.get(p.id)!;
+          if (state.usage && state.learned) this.checkAlerts(p, state.usage, state.learned, Date.now());
+          this.persist();
+          this.onChange(this.cards());
+        }
       }
     })();
     this.searching.set(p.id, run);

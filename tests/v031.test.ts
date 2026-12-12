@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Engine } from '../src/main/engine';
+import { Engine, type AlertEvent } from '../src/main/engine';
 import type { SecretStore } from '../src/main/secrets';
 import { higgsfield } from '../src/providers/higgsfield';
 import type { FetchContext, McpToolResult } from '../src/providers/types';
@@ -121,6 +121,30 @@ describe('finding the subscription grant further back', () => {
     expect(found.cycle).toBe(known);
   });
 
+  it('G27: a grant older than 40 days on the first page is not taken', async () => {
+    const list = transactions(30, [20], 3 * DAY); // 60 days back
+    expect((await search(list.ctx)).cycle).toBeUndefined();
+  });
+
+  it('G27: a grant older than the stored one does not replace it', async () => {
+    const list = transactions(30, [12], 3 * DAY);
+    const known = { quota: 3000, anchorAt: list.at(10), periodMs: 30 * DAY };
+    expect((await search(list.ctx, { known })).cycle).toBe(known);
+  });
+
+  it('G28: a second grant on a page already read gives the period', async () => {
+    const list = transactions(60, [2, 33], DAY); // one page, 31 days apart
+    expect((await search(list.ctx)).cycle).toMatchObject({ anchorAt: list.at(2), periodMs: 31 * DAY });
+  });
+
+  it('G30: going on after the limit first reads the records made since the last try', async () => {
+    // The last try started when the newest record was what is now position 200, and stopped at 2,100.
+    // Since then a new grant came (position 150) and 200 records were added.
+    const list = transactions(7000, [150, 3000]);
+    const resume = { cursor: 1900, at: list.at(2100), top: list.at(200) };
+    expect((await search(list.ctx, { resume })).cycle).toMatchObject({ anchorAt: list.at(150) });
+  });
+
   it('waits between calls', async () => {
     const list = transactions(1000, [450]);
     const waits: number[] = [];
@@ -149,6 +173,9 @@ function fakeSecrets(seed: Record<string, string>): SecretStore {
 let dir: string;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'credit-dial-v031-'));
+  // G34: the engine reads the clock; it runs at the same fixed time as the records.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(NOW);
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -175,9 +202,10 @@ type Session = {
 };
 
 function engineWith(secrets: Record<string, string>, appVersion = '0.3.1') {
-  const engine = new Engine(dir, fakeSecrets(secrets), () => undefined, () => undefined, () => undefined, { appVersion, cycleSleep: () => Promise.resolve() });
+  const alerts: AlertEvent[] = [];
+  const engine = new Engine(dir, fakeSecrets(secrets), () => undefined, () => undefined, (e) => alerts.push(e), { appVersion, cycleSleep: () => Promise.resolve() });
   const session = (engine as unknown as { sessions: Map<string, Session> }).sessions.get('higgsfield')!;
-  return { engine, session };
+  return { engine, session, alerts };
 }
 
 const card = (engine: Engine) => engine.cards(NOW).find((c) => c.id === 'higgsfield')!;
@@ -240,6 +268,84 @@ describe('searching does not hold back the balance', () => {
     await vi.waitFor(() => expect(card(engine).limit).toBe(3000));
     expect(card(engine).cycleSearching).toBeFalsy();
     expect(savedLearned()?.cycle).toMatchObject({ quota: 3000, anchorAt: list.at(1450) });
+  });
+});
+
+describe('CD-V031 GPT review round 1 (engine)', () => {
+  it('G25: another plan after a new login is searched again, though the old balance was dropped', async () => {
+    seedState({ cycle: { ...stored, anchorAt: NOW - 2 * DAY }, cycleCheckedAt: NOW - HOUR, cycleVersion: '0.3.1' });
+    const { engine, session } = engineWith(loggedIn);
+    session.login = () => Promise.resolve(true);
+    await engine.login('higgsfield');
+    const list = transactions(300, [10]);
+    serve(session, list, { credits: 1000, subscription_plan_type: 'creator' });
+    await engine.refreshAll();
+    await vi.waitFor(() => expect(savedLearned()?.cycle?.anchorAt).toBe(list.at(10)));
+  });
+
+  it('G26: a search started before a new login does not write its result', async () => {
+    seedState({ cycleCheckedAt: NOW - HOUR });
+    const { engine, session } = engineWith(loggedIn);
+    const list = transactions(300, [10]);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    session.callTool = async (name, args) => {
+      if (name === 'balance') return { text: '', structured: { credits: 2600, subscription_plan_type: 'ultra' } };
+      await gate;
+      return list.ctx.callTool!(name, args);
+    };
+    await engine.refreshAll();
+    expect(card(engine).cycleSearching).toBe(true);
+    session.login = () => Promise.resolve(true);
+    await engine.login('higgsfield');
+    expect(card(engine).cycleSearching).toBeFalsy();
+    release();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(savedLearned()?.cycle).toBeUndefined();
+  });
+
+  it('G31: a search cut short goes on a day later even with a stored grant', async () => {
+    const resume = { cursor: 5900, at: NOW - 3 * DAY, top: NOW - 4 * HOUR };
+    seedState({ cycle: { ...stored, anchorAt: NOW - 20 * DAY }, cycleCheckedAt: NOW - 25 * HOUR, cycleVersion: '0.3.1', cycleResume: resume });
+    const { engine, session } = engineWith(loggedIn);
+    const list = transactions(300, []);
+    serve(session, list);
+    await engine.refreshAll();
+    await vi.waitFor(() => expect(list.calls.length).toBeGreaterThan(0));
+  });
+
+  it('G32: "check needed" stays until a newer grant is found', async () => {
+    seedState({ cycle: { ...stored, anchorAt: NOW - 2 * DAY }, cycleUnsure: true, cycleCheckedAt: NOW - HOUR, cycleVersion: '0.3.1' }, 100);
+    const { engine, session } = engineWith(loggedIn);
+    const list = transactions(300, []);
+    serve(session, list, { credits: 200, subscription_plan_type: 'ultra' }); // a small refund
+    await engine.refreshAll();
+    await vi.waitFor(() => expect(list.calls.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(card(engine).cycleSearching).toBeFalsy());
+    expect(card(engine).cycleUnsure).toBe(true);
+  });
+
+  it('searches for another plan once a day, not at every check, while "check needed" stays', async () => {
+    seedState({ cycle: { ...stored, anchorAt: NOW - 2 * DAY }, cycleCheckedAt: NOW - 2 * DAY, cycleVersion: '0.3.1', cyclePlan: 'ultra' });
+    const { engine, session } = engineWith(loggedIn);
+    const list = transactions(300, []);
+    serve(session, list, { credits: 1000, subscription_plan_type: 'creator' });
+    await engine.refreshAll();
+    await vi.waitFor(() => expect(card(engine).cycleUnsure).toBe(true));
+    const after = list.calls.length;
+    await engine.refreshAll();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(list.calls.length).toBe(after);
+  });
+
+  it('G33: alerts that need the allowance are checked when the search has found it', async () => {
+    seedState({ cycleCheckedAt: NOW - HOUR }, 200);
+    const { engine, session, alerts } = engineWith(loggedIn);
+    const list = transactions(300, [10]);
+    serve(session, list, { credits: 200, subscription_plan_type: 'ultra' });
+    await engine.refreshAll();
+    await vi.waitFor(() => expect(card(engine).limit).toBe(3000));
+    expect(alerts.map((a) => a.kind)).toContain('low');
   });
 });
 
