@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Engine, type AlertEvent } from '../src/main/engine';
+import { LoginRequiredError } from '../src/main/mcpOAuth';
 import type { SecretStore } from '../src/main/secrets';
 import { higgsfield } from '../src/providers/higgsfield';
 import type { FetchContext, McpToolResult } from '../src/providers/types';
@@ -20,9 +21,9 @@ type Item = { display_name: string; credits: number; action: string; created_at:
  * A transaction list, newest first, one record every `stepMs`, with subscription grants at the
  * given positions. The fake tool pages it like Higgsfield: `cursor` is a position, `size` <= 100.
  */
-function transactions(count: number, grants: number[], stepMs = MIN, newest = NOW - MIN) {
+function transactions(count: number, grants: number[], stepMs = MIN, newest = NOW - MIN, timeOf?: (i: number) => number) {
   const items: Item[] = Array.from({ length: count }, (_, i) => {
-    const at = new Date(newest - i * stepMs).toISOString();
+    const at = new Date(timeOf ? timeOf(i) : newest - i * stepMs).toISOString();
     return grants.includes(i)
       ? { display_name: 'Subscription Credits', credits: 3000, action: 'grant', created_at: at }
       : { display_name: 'Image generation', credits: -2, action: 'spend', created_at: at };
@@ -143,6 +144,13 @@ describe('finding the subscription grant further back', () => {
     const list = transactions(7000, [150, 3000]);
     const resume = { cursor: 1900, at: list.at(2100), top: list.at(200) };
     expect((await search(list.ctx, { resume })).cycle).toMatchObject({ anchorAt: list.at(150) });
+  });
+
+  it('G30 round 2: records with the same time as the last try\'s newest are read too', async () => {
+    const top = NOW - MIN;
+    const list = transactions(7000, [240, 3500], MIN, NOW - MIN, (i) => (i <= 260 ? top : top - (i - 260) * MIN));
+    const resume = { cursor: 1900, at: list.at(2100), top };
+    expect((await search(list.ctx, { resume })).cycle).toMatchObject({ anchorAt: list.at(240) });
   });
 
   it('waits between calls', async () => {
@@ -336,6 +344,69 @@ describe('CD-V031 GPT review round 1 (engine)', () => {
     await engine.refreshAll();
     await new Promise((r) => setTimeout(r, 20));
     expect(list.calls.length).toBe(after);
+  });
+
+  it('round 2: the plan when the search started goes with the grant it found', async () => {
+    seedState({ cycleCheckedAt: NOW - HOUR });
+    const { engine, session } = engineWith(loggedIn);
+    const list = transactions(300, [10]);
+    let plan = 'ultra';
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    session.callTool = async (name, args) => {
+      if (name === 'balance') return { text: '', structured: { credits: 2600, subscription_plan_type: plan } };
+      await gate;
+      return list.ctx.callTool!(name, args);
+    };
+    await engine.refreshAll();
+    plan = 'creator'; // the plan changes while the search runs
+    await engine.refreshAll();
+    release();
+    await vi.waitFor(() => expect(card(engine).cycleSearching).toBeFalsy());
+    expect(savedLearned()?.cyclePlan).toBe('ultra');
+  });
+
+  it('round 2: "check needed" shows at once for another plan, also when the search fails', async () => {
+    seedState({ cycle: { ...stored, anchorAt: NOW - 2 * DAY }, cycleCheckedAt: NOW - HOUR, cycleVersion: '0.3.1', cyclePlan: 'ultra' });
+    const { engine, session } = engineWith(loggedIn);
+    session.callTool = async (name) => {
+      if (name === 'balance') return { text: '', structured: { credits: 1000, subscription_plan_type: 'creator' } };
+      throw new Error('transactions failed');
+    };
+    await engine.refreshAll();
+    await vi.waitFor(() => expect(card(engine).cycleSearching).toBeFalsy());
+    expect(card(engine).cycleUnsure).toBe(true);
+  });
+
+  it('round 2: a new login keeps the observed values and where a search stopped', async () => {
+    const resume = { cursor: 5900, at: NOW - 3 * DAY, top: NOW - 4 * HOUR };
+    seedState({ cycle: stored, cycleCheckedAt: NOW - HOUR, cycleVersion: '0.3.1', cycleResume: resume, observedAt: NOW - 5 * DAY });
+    const { engine, session } = engineWith(loggedIn);
+    session.login = () => Promise.resolve(true);
+    await engine.login('higgsfield');
+    expect(savedLearned()).toMatchObject({ cycleResume: resume, observedAt: NOW - 5 * DAY });
+  });
+
+  it('round 2: login refused at the first check after a new login still shows the stored allowance', async () => {
+    seedState({ cycle: stored, cycleCheckedAt: NOW - HOUR, cycleVersion: '0.3.1' });
+    const { engine, session } = engineWith(loggedIn);
+    session.login = () => Promise.resolve(true);
+    await engine.login('higgsfield');
+    session.callTool = () => Promise.reject(new LoginRequiredError());
+    await engine.refreshAll();
+    expect(card(engine)).toMatchObject({ limit: 3000 });
+    expect(card(engine).resetAt).toBeDefined();
+  });
+
+  it('round 2 (G33): alerts that need the allowance wait while "check needed" stays', async () => {
+    seedState({ cycle: { ...stored, anchorAt: NOW - 2 * DAY }, cycleCheckedAt: NOW - HOUR, cycleVersion: '0.3.1', cyclePlan: 'ultra' }, 2000);
+    const { engine, session, alerts } = engineWith(loggedIn);
+    const list = transactions(300, []);
+    serve(session, list, { credits: 200, subscription_plan_type: 'creator' });
+    await engine.refreshAll();
+    await vi.waitFor(() => expect(card(engine).cycleUnsure).toBe(true));
+    await vi.waitFor(() => expect(card(engine).cycleSearching).toBeFalsy());
+    expect(alerts.map((a) => a.kind)).not.toContain('low');
   });
 
   it('G33: alerts that need the allowance are checked when the search has found it', async () => {

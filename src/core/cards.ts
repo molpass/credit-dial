@@ -129,7 +129,15 @@ export function toCard(
     loading: state.loading,
   };
   const usage = state.usage;
-  if (!usage) return card;
+  if (!usage) {
+    // No balance yet after a new login, e.g. while the server refuses it: the stored grant still
+    // gives the allowance and the reset date.
+    if (!state.learned?.cycle) return card;
+    const none: Usage = { remaining: 0 };
+    const limit = effectiveLimit(provider, settings, none, state.learned);
+    const reset = effectiveReset(provider, settings, none, state.learned, now);
+    return { ...card, limit: limit?.value, limitSource: limit?.source, resetAt: reset?.value, resetSource: reset?.source };
+  }
   const limit = effectiveLimit(provider, settings, usage, state.learned);
   const reset = effectiveReset(provider, settings, usage, state.learned, now);
   return {

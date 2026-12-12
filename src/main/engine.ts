@@ -227,15 +227,10 @@ export class Engine {
     // plan or a balance above twice the allowance, and is searched for again (startSearch).
     const old = this.states.get(id);
     const learned = everything ? undefined : old?.learned;
-    const kept: Learned | undefined = learned?.cycle
-      ? {
-          cycle: learned.cycle,
-          cycleCheckedAt: learned.cycleCheckedAt,
-          cycleVersion: learned.cycleVersion,
-          cycleUnsure: learned.cycleUnsure,
-          // The plan is kept to compare: the balance of the old login is dropped with its usage.
-          cyclePlan: learned.cyclePlan ?? old?.usage?.plan,
-        }
+    // The observed values and where a search stopped are kept with it. The plan is kept to compare:
+    // the balance of the old login is dropped with its usage.
+    const kept: Learned | undefined = learned
+      ? { ...learned, cyclePlan: learned.cyclePlan ?? (learned.cycle ? old?.usage?.plan : undefined) }
       : undefined;
     this.states.set(id, { loading: false, learned: kept });
     // A search for the old key or login may still run; its result is not this login's.
@@ -388,6 +383,12 @@ export class Engine {
     const epoch = this.searchEpoch.get(p.id) ?? 0;
     const current = () => (this.searchEpoch.get(p.id) ?? 0) === epoch;
     const startState = this.states.get(p.id)!;
+    // The grant found goes with the plan seen when the search started; a plan seen later is compared next time.
+    const planAtStart = startState.usage?.plan;
+    if (unsure) {
+      // Shown at once, and kept if the search fails: the stored values may be another account's or plan's.
+      startState.learned = { ...startState.learned, cycleUnsure: true };
+    }
     const learned = startState.learned ?? {};
     const known = learned.cycle;
     const hint = learned.observedAt !== undefined && learned.observedAt > (known?.anchorAt ?? -Infinity) ? learned.observedAt : undefined;
@@ -406,7 +407,7 @@ export class Engine {
           cycleResume: found.resume,
           // Stays until a newer grant is found.
           cycleUnsure: !newer && (unsure || state.learned?.cycleUnsure) ? true : undefined,
-          cyclePlan: newer || !state.learned?.cyclePlan ? (state.usage?.plan ?? state.learned?.cyclePlan) : state.learned.cyclePlan,
+          cyclePlan: newer || !state.learned?.cyclePlan ? (planAtStart ?? state.learned?.cyclePlan) : state.learned.cyclePlan,
         };
         this.persist();
       } catch {
@@ -451,8 +452,10 @@ export class Engine {
     this.onLoginRequired(p.name);
   }
 
-  private checkAlerts(p: Provider, usage: Usage, learned: Learned, now: number): void {
+  private checkAlerts(p: Provider, usage: Usage, stored: Learned, now: number): void {
     const ps = this.settings.providers[p.id];
+    // While "check needed" stays, the stored grant may be another plan's: no alert is based on it.
+    const learned = stored.cycleUnsure ? { ...stored, cycle: undefined } : stored;
     const ratio = remainingRatio(effectiveLimit(p, ps, usage, learned)?.value, usage);
     const resetAt = effectiveReset(p, ps, usage, learned, now)?.value;
     const prepaid = p.group === 'prepaid';
@@ -490,7 +493,7 @@ export class Engine {
     const last: Persisted['last'] = {};
     for (const [id, s] of this.states) {
       if (s.usage && s.fetchedAt !== undefined) last[id] = { usage: s.usage, fetchedAt: s.fetchedAt, learned: s.learned };
-      else if (s.learned?.cycle) last[id] = { learned: s.learned };
+      else if (s.learned) last[id] = { learned: s.learned };
     }
     const data: Persisted = { sent: this.sent, last };
     fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });

@@ -109,6 +109,11 @@ function renderCard(card: CardView, now: number): HTMLElement {
     }
   }
 
+  if (card.remaining === undefined && card.limit !== undefined && !prepaid) {
+    // No balance yet: the stored allowance alone.
+    root.append(el('div', 'small', fmt(s.quotaLine, { a: number(card.limit) })));
+  }
+
   const bottom = el('div', 'row small');
   const footer = prepaid ? 'none' : footerKind(card);
   const left =
@@ -124,6 +129,7 @@ function renderCard(card: CardView, now: number): HTMLElement {
   bottom.append(el('span', undefined, left), el('span', undefined, updatedText(card)));
   root.append(bottom);
 
+  if (card.cycleSearching && footer !== 'quotaUnknown') root.append(el('div', 'small', s.cycleSearching));
   if (footer === 'quotaUnknown' && !card.cycleSearching) {
     // Nothing found in the records: the values can be typed in that service's settings.
     const hint = el('div', 'small');

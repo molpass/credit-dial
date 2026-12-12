@@ -276,9 +276,10 @@ export async function searchCycle(ctx: FetchContext, search: CycleSearch): Promi
     newest = page.first;
     let result = check(page, stopAt);
     // Going on after the call limit: the records made since that try come first; a grant may be among them.
+    // Records with the same time as that try's newest are read too: they may have come after it.
     const resume = search.resume;
     if (result === undefined && resume?.top !== undefined) {
-      while (result === undefined && page.last !== undefined && page.last > resume.top) {
+      while (result === undefined && page.last !== undefined && page.last >= resume.top) {
         page = await reader.page(page.next!);
         result = check(page, stopAt);
       }

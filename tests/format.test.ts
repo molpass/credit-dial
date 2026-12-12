@@ -32,6 +32,9 @@ describe('footerKind', () => {
   it('asks for the allowance first, then for the reset date', () => {
     expect(footerKind({ remaining: 10 })).toBe('quotaUnknown');
     expect(footerKind({ remaining: 10, limit: 100 })).toBe('resetUnknown');
+    // CD-V031: no balance after a new login, a stored reset date still shows.
+    expect(footerKind({ resetAt: 5 })).toBe('reset');
+    expect(footerKind({})).toBe('none');
   });
 
   it('shows nothing before the first values arrive', () => {

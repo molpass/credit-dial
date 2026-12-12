@@ -44,7 +44,8 @@ export function sourceText(
 
 /** What the lower-left corner of a card shows. A known reset date does not depend on the allowance. */
 export function footerKind(card: { remaining?: number; limit?: number; resetAt?: number }): 'none' | 'reset' | 'quotaUnknown' | 'resetUnknown' {
-  if (card.remaining === undefined) return 'none';
+  // Without a balance (no check since a new login) a stored reset date is still shown.
+  if (card.remaining === undefined) return card.resetAt !== undefined ? 'reset' : 'none';
   if (card.resetAt !== undefined) return 'reset';
   return card.limit === undefined ? 'quotaUnknown' : 'resetUnknown';
 }
