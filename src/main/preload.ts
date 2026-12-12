@@ -14,7 +14,7 @@ const api: Api = {
   getSettings: () => ipcRenderer.invoke('getSettings'),
   saveSettings: (s) => ipcRenderer.invoke('saveSettings', s),
   setApiKey: (id, key) => ipcRenderer.invoke('setApiKey', id, key),
-  clearSecret: (id) => ipcRenderer.invoke('clearSecret', id),
+  clearSecret: (id, everything) => ipcRenderer.invoke('clearSecret', id, everything === true),
   login: (id) => ipcRenderer.invoke('login', id),
   resize: (height) => ipcRenderer.invoke('resize', height),
   openExternal: (url) => ipcRenderer.invoke('openExternal', url),

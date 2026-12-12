@@ -79,6 +79,10 @@ export interface CardView {
   errorDetail?: string;
   /** The reset time has passed and the plan credits have not come back yet. */
   pendingGrant?: 'waiting' | 'check';
+  /** The service's records are being searched for the allowance and the reset. */
+  cycleSearching?: boolean;
+  /** The stored allowance may not fit this account any more (another account or plan). */
+  cycleUnsure?: boolean;
   loading: boolean;
 }
 
@@ -121,12 +125,14 @@ export interface Api {
   refresh(): Promise<void>;
   onCards(cb: (cards: CardView[]) => void): void;
   /** Opens the settings window, optionally on the service list. */
-  openSettings(tab?: 'services'): Promise<void>;
+  /** `tab`: 'services', or a provider id for that service's settings. */
+  openSettings(tab?: string): Promise<void>;
   quit(): Promise<void>;
   getSettings(): Promise<SettingsView>;
   saveSettings(s: Settings): Promise<void>;
   setApiKey(id: string, key: string): Promise<boolean>;
-  clearSecret(id: string): Promise<void>;
+  /** `everything`: also what the app learned (the service was removed from the list with its login). */
+  clearSecret(id: string, everything?: boolean): Promise<void>;
   login(id: string): Promise<{ ok: boolean; error?: string }>;
   resize(height: number): Promise<void>;
   openExternal(url: string): Promise<void>;

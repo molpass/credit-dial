@@ -108,7 +108,7 @@ function togglePanel(): void {
   void engine.refreshAll();
 }
 
-function openSettings(tab?: 'services'): void {
+function openSettings(tab?: string): void {
   if (settingsWindow) {
     if (tab) void settingsWindow.loadFile(page('settings.html'), { hash: tab });
     settingsWindow.show();
@@ -208,7 +208,9 @@ function registerIpc(): void {
   ipcMain.handle('strings', () => ({ lang: lang(), strings: stringsFor(lang()) }));
   ipcMain.handle('cards', () => engine.cards());
   ipcMain.handle('refresh', () => engine.refreshAll());
-  ipcMain.handle('openSettings', (_e, tab: unknown) => openSettings(tab === 'services' ? 'services' : undefined));
+  ipcMain.handle('openSettings', (_e, tab: unknown) =>
+    openSettings(tab === 'services' || providers.some((p) => p.id === tab) ? (tab as string) : undefined),
+  );
   ipcMain.handle('quit', () => app.quit());
   ipcMain.handle('getSettings', () => settingsView());
   ipcMain.handle('saveSettings', (_e, raw: unknown) => {
@@ -231,8 +233,8 @@ function registerIpc(): void {
     void engine.refreshAll(true);
     return true;
   });
-  ipcMain.handle('clearSecret', (_e, id: unknown) => {
-    if (typeof id === 'string' && providers.some((p) => p.id === id)) engine.clearSecret(id);
+  ipcMain.handle('clearSecret', (_e, id: unknown, everything: unknown) => {
+    if (typeof id === 'string' && providers.some((p) => p.id === id)) engine.clearSecret(id, everything === true);
   });
   ipcMain.handle('login', async (_e, id: unknown) => {
     if (typeof id !== 'string') return { ok: false, error: 'invalid' };
@@ -286,7 +288,7 @@ if (!app.requestSingleInstanceLock()) {
         if (panel && !panel.isDestroyed()) panel.webContents.send('cards', cards);
       },
       showAlert,
-      { onLoginRequired: (name) => notify(t('nLoginTitle', { name }), t('nLoginBody')) },
+      { onLoginRequired: (name) => notify(t('nLoginTitle', { name }), t('nLoginBody')), appVersion: app.getVersion() },
     );
     updates = new UpdateChecker(dir, app.getVersion(), (info) => {
       notify(t('nUpdateTitle', { v: info.version }), t('nUpdateBody'), () => void shell.openExternal(info.url));

@@ -289,7 +289,7 @@ function removeQuestion(p: ProviderSetupView): HTMLElement {
     const button = el('button', { type: 'button', textContent: text });
     button.addEventListener('click', async () => {
       askRemove = undefined;
-      if (remove) await api.clearSecret(p.id);
+      if (remove) await api.clearSecret(p.id, true);
       await reloadView();
     });
     return button;
@@ -355,7 +355,9 @@ async function start(): Promise<void> {
   s = res.strings;
   view = await api.getSettings();
   draft = structuredClone(view.settings);
-  if (window.location.hash === '#services' || view.firstRun) tab = 'services';
+  const wanted = window.location.hash.slice(1);
+  if (wanted === 'services' || view.firstRun) tab = 'services';
+  else if (view.providers.some((p) => p.id === wanted)) tab = wanted;
   document.title = `${s.appName} — ${s.settings}`;
   $('save').textContent = s.save;
   $('version').textContent = fmt(s.version, { v: view.version });

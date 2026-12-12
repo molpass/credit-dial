@@ -1,5 +1,5 @@
 import type { CardView, ErrorKind, ProviderSettings, ResetCycle, Source } from '../shared/types';
-import type { Cycle, Provider, Usage } from '../providers/types';
+import type { Cycle, Provider, SearchPoint, Usage } from '../providers/types';
 import { monthlyResetInPeriod, nextCycleReset, nextMonthly } from './cycle';
 import { nextReset } from './reset';
 
@@ -8,6 +8,12 @@ export interface Learned {
   /** From the service's own records (provider.fetchCycle). */
   cycle?: Cycle;
   cycleCheckedAt?: number;
+  /** App version of the last search; a new version searches again at once (0.3.0 read only 500 records). */
+  cycleVersion?: string;
+  /** Where the last search stopped at its call limit; the next one goes on from there. */
+  cycleResume?: SearchPoint;
+  /** The balance or the plan does not fit the stored grant and no newer grant was found: check it. */
+  cycleUnsure?: boolean;
   /** Time of the check that saw the balance come back up (provider.observeReset). */
   observedAt?: number;
   /** The plan credits last seen before the latest reset, to tell whether the grant has come. */

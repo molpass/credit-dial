@@ -1,12 +1,22 @@
-import { ParseError, type Cycle, type McpToolResult, type Provider } from './types';
+import { ParseError, type Cycle, type CycleFound, type CycleSearch, type FetchContext, type McpToolResult, type Provider, type SearchPoint } from './types';
 
 /** Read-only tools of the official Higgsfield MCP server (readOnlyHint: true). They spend no credits. */
 const BALANCE_TOOL = 'balance';
 const TRANSACTIONS_TOOL = 'transactions';
 
+/** The largest page the transactions tool accepts. */
 const PAGE_SIZE = 100;
-const MAX_PAGES = 5;
+/** Calls of one search (6,000 records). The search goes on from where it stopped at the next try. */
+export const MAX_CALLS = 60;
+/** Between two calls. 16 calls back to back met no limit (CD-V031 R0); one call takes about 1 s. */
+const CALL_GAP_MS = 250;
 const DAY_MS = 86_400_000;
+/** The newest grant is looked for in records up to this old. */
+const SEARCH_BACK_MS = 40 * DAY_MS;
+/** A second grant, for the period, is looked for up to this far back. */
+const SECOND_BACK_MS = 70 * DAY_MS;
+/** A jump lands this much newer than the time looked for, so the record itself is not skipped. */
+const JUMP_MARGIN_MS = 30 * 60_000;
 const DEFAULT_PERIOD_MS = 30 * DAY_MS;
 /** A gap between two grants outside this range is not a regular cycle (a plan change, for example). */
 const MIN_PERIOD_MS = 27 * DAY_MS;
@@ -95,23 +105,13 @@ export const higgsfield: Provider = {
     return ctx.callTool(BALANCE_TOOL);
   },
 
-  /** Reads the newest subscription grants from the transaction list: at most 5 pages of 100. */
-  async fetchCycle(ctx, known) {
+  /**
+   * Looks for the newest subscription grant in the transaction list, newest first, until it is
+   * found, the records are older than 40 days, or the call limit is reached. See searchCycle.
+   */
+  fetchCycle(ctx, search) {
     if (!ctx.callTool) throw new Error('MCP session missing');
-    const grants: Grant[] = [];
-    let cursor: string | number | undefined;
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const args: Record<string, unknown> = cursor === undefined ? { size: PAGE_SIZE } : { size: PAGE_SIZE, cursor };
-      const { items, next } = parseTransactions(await ctx.callTool(TRANSACTIONS_TOOL, args));
-      grants.push(...subscriptionGrants(items));
-      // The newest grant is the one already stored, or the list has reached the time of the stored
-      // grant without a newer one (a refund raised the balance): nothing changed, stop reading.
-      if (known && grants[0]?.at === known.anchorAt) return known;
-      if (known && grants.length === 0 && items.some((item) => createdAt(item) <= known.anchorAt)) return known;
-      if (grants.length >= 2 || next === undefined) break;
-      cursor = next;
-    }
-    return cycleFromGrants(grants);
+    return searchCycle(ctx, search);
   },
 
   parse(raw) {
@@ -128,3 +128,180 @@ export const higgsfield: Provider = {
     return { remaining: parsed.credits, plan: parsed.plan };
   },
 };
+
+class CallLimit extends Error {}
+
+interface ReadPage {
+  cursor: number;
+  items: Page['items'];
+  next?: number;
+  /** Times of the first and the last record of the page. */
+  first?: number;
+  last?: number;
+}
+
+/** Reads pages of the transaction list and keeps where each one was, to estimate positions. */
+class Reader {
+  calls = 0;
+  /** Position and time of records seen, for estimating where a time is in the list. */
+  private seen: { cursor: number; at: number }[] = [];
+  /** The oldest record read so far. */
+  furthest?: SearchPoint;
+  /** Length of the list, once its last page was read. */
+  end?: number;
+
+  constructor(
+    private ctx: FetchContext,
+    private max: number,
+    private sleep: (ms: number) => Promise<void>,
+  ) {}
+
+  async page(cursor: number): Promise<ReadPage> {
+    if (this.calls >= this.max) throw new CallLimit();
+    if (this.calls > 0) await this.sleep(CALL_GAP_MS);
+    this.calls += 1;
+    const args: Record<string, unknown> = cursor === 0 ? { size: PAGE_SIZE } : { size: PAGE_SIZE, cursor };
+    const { items, next } = parseTransactions(await this.ctx.callTool!(TRANSACTIONS_TOOL, args));
+    const times = items.map(createdAt);
+    const first = times.find(Number.isFinite);
+    const last = [...times].reverse().find(Number.isFinite);
+    if (next === undefined && items.length > 0) this.end = cursor + items.length;
+    if (first !== undefined) this.seen.push({ cursor, at: first });
+    if (last !== undefined) {
+      const end = { cursor: cursor + items.length - 1, at: last };
+      this.seen.push(end);
+      if (!this.furthest || end.cursor > this.furthest.cursor) this.furthest = end;
+    }
+    const nextCursor = typeof next === 'number' ? next : typeof next === 'string' && /^\d+$/.test(next) ? Number(next) : undefined;
+    return { cursor, items, next: nextCursor, first, last };
+  }
+
+  /**
+   * The position of the record made at `time`, from the records seen so far: between the two seen
+   * records around it, or past the oldest one at the average rate. At least `from`.
+   */
+  estimate(time: number, from: number): number {
+    const pts = [...this.seen].sort((a, b) => a.cursor - b.cursor);
+    if (pts.length < 2) return from;
+    let a = pts[0];
+    let b = pts[pts.length - 1];
+    for (let i = 1; i < pts.length; i++) {
+      if (pts[i].at <= time) {
+        a = pts[i - 1];
+        b = pts[i];
+        break;
+      }
+    }
+    const span = a.at - b.at;
+    const perMs = span > 0 ? (b.cursor - a.cursor) / span : 0;
+    const pos = perMs > 0 ? a.cursor + (a.at - time) * perMs : from;
+    return Math.max(from, Math.floor(pos));
+  }
+}
+
+type Scan = { grant: Grant; cursor: number } | 'older' | 'end';
+
+/** Reads pages from `cursor` on until a grant, a record older than `stopAt`, or the end of the list. */
+async function scan(reader: Reader, cursor: number, stopAt: number, first?: ReadPage): Promise<Scan> {
+  let page = first ?? (await reader.page(cursor));
+  for (;;) {
+    const grants = subscriptionGrants(page.items);
+    if (grants.length > 0) return { grant: grants[0], cursor: page.cursor };
+    if (page.last !== undefined && page.last < stopAt) return 'older';
+    if (page.items.length === 0 || page.next === undefined) return 'end';
+    page = await reader.page(page.next);
+  }
+}
+
+type Seek = { cursor: number; page?: ReadPage } | 'end';
+
+/**
+ * Finds where to scan from to meet the record made at `time`: a page whose first record is not
+ * older than `time` and that is close to it. Positions are estimated from the records read so far;
+ * a jump that went too far (past `time` or past the end of the list) is corrected, and after a few
+ * tries the search falls back to the closest good position. Never before `from`. 'end': the list
+ * ends before `time`.
+ */
+async function seek(reader: Reader, time: number, from: number): Promise<Seek> {
+  const target = time + JUMP_MARGIN_MS;
+  let low = from;
+  let high = Infinity;
+  for (let tries = 0; tries < 6; tries++) {
+    let cursor = reader.estimate(target, low);
+    if (cursor >= high) cursor = Math.floor((low + high) / 2);
+    if (cursor - low < PAGE_SIZE) break; // close enough: scan from `low`
+    const page = await reader.page(cursor);
+    if (page.first === undefined || page.first < time) {
+      high = cursor; // past the end, or past `time`
+      continue;
+    }
+    if (page.next === undefined) return page.last !== undefined && page.last > time ? 'end' : { cursor, page };
+    if (page.last !== undefined && page.last > target) {
+      low = page.next; // not far enough yet
+      continue;
+    }
+    return { cursor, page };
+  }
+  return { cursor: low };
+}
+
+/**
+ * The newest subscription grant (allowance and reset), read from the transaction list.
+ * - Stops when the grant is found, the records are older than 40 days, or the list ends.
+ * - At most `maxCalls` calls (60: 6,000 records) with a short wait between them. When the limit
+ *   cuts it short, `resume` says where it stopped; the next search jumps back there by time.
+ * - Jumps close to `hint` (the app saw the balance come back) instead of reading every page.
+ * - A stored grant (`known`) is kept when the list reaches it without a newer grant.
+ * - The period comes from a second grant within 70 days when the remaining calls find it; else 30 days.
+ */
+export async function searchCycle(ctx: FetchContext, search: CycleSearch): Promise<CycleFound> {
+  const { now, known } = search;
+  const reader = new Reader(ctx, search.maxCalls ?? MAX_CALLS, search.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))));
+  const stopAt = Math.max(now - SEARCH_BACK_MS, known ? known.anchorAt : -Infinity);
+  let found: { grant: Grant; cursor: number } | undefined;
+  try {
+    const top = await reader.page(0);
+    let result: Scan;
+    const topGrants = subscriptionGrants(top.items);
+    if (topGrants.length > 0) {
+      result = { grant: topGrants[0], cursor: 0 };
+    } else {
+      const jumpTo = search.hint !== undefined && search.hint > stopAt ? search.hint : search.resume && search.resume.at > stopAt ? search.resume.at : undefined;
+      if (top.next === undefined) {
+        result = 'end';
+      } else if (top.last !== undefined && top.last < stopAt) {
+        result = 'older';
+      } else {
+        const landed: Seek = jumpTo !== undefined ? await seek(reader, jumpTo, top.next) : { cursor: top.next };
+        result = landed === 'end' ? 'end' : await scan(reader, landed.cursor, stopAt, landed.page);
+      }
+    }
+    if (result === 'older' || result === 'end') return { cycle: known, calls: reader.calls };
+    found = result;
+  } catch (err) {
+    if (!(err instanceof CallLimit)) throw err;
+    return { cycle: known, resume: reader.furthest, calls: reader.calls };
+  }
+  const grant = found.grant;
+  if (known && grant.at === known.anchorAt) return { cycle: known, calls: reader.calls };
+  // The period: a second grant 27 to 32 days earlier, if the calls left find it.
+  const grants = [grant];
+  try {
+    const secondStop = Math.max(now - SECOND_BACK_MS, grant.at - 33 * DAY_MS);
+    const from = found.cursor + PAGE_SIZE > (reader.end ?? Infinity) ? undefined : found.cursor + 1;
+    const landed = from === undefined ? 'end' : await seek(reader, grant.at - MIN_PERIOD_MS, from);
+    let page = landed === 'end' ? undefined : (landed.page ?? (await reader.page(landed.cursor)));
+    while (page) {
+      const older = subscriptionGrants(page.items).filter((g) => g.at < grant.at);
+      if (older.length > 0) {
+        grants.push(older[0]);
+        break;
+      }
+      if (page.items.length === 0 || page.next === undefined || (page.last !== undefined && page.last < secondStop)) break;
+      page = await reader.page(page.next);
+    }
+  } catch (err) {
+    if (!(err instanceof CallLimit)) throw err;
+  }
+  return { cycle: cycleFromGrants(grants), calls: reader.calls };
+}

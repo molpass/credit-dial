@@ -69,7 +69,7 @@ Unticking a service asks whether its saved key or login should be deleted too.
 
 ## Limits
 
-- Higgsfield: the allowance and reset time come from your transaction list. A grant counts as the subscription's when its name contains "Subscription"; other plans or languages may name it differently. The app looks at the newest 500 transactions at most. If nothing is found the card says "Reset date unknown" and you can type the values.
+- Higgsfield: the allowance and reset time come from your transaction list. A grant counts as the subscription's when its name contains "Subscription"; other plans or languages may name it differently. The app reads the list back to the newest grant, up to 40 days back and 60 pages of 100 per try; a search cut short goes on from where it stopped at the next try, a day later. It runs beside the checks: the card shows the balance first, "Looking for the credit grant" meanwhile, and the allowance when the grant is found. A grant once found is kept after a new login. If nothing is found the card says "Monthly credits unknown" with a link to the service's settings, where you can type the values.
 - Runway does not report the billing day. The reset date stays unknown until the app, while running, sees plan credits return to 90% or more of the allowance (two checks at most 48 hours apart), or until you type it. A date you type is taken as 00:00 UTC.
 - Runway does not issue a refresh token. The login lasts about 30 days; after that the card says "Login required".
 - Higgsfield renews its login with a refresh token that the server replaces at every renewal. If a renewal reaches the server but its answer is lost (sleep, a dropped network), sending the old token again ends the whole login. Version 0.3 retries such a renewal within seconds, renews one at a time and writes the new token before anything else; if the server still refuses, the card asks for a new login. The refresh token itself does not expire for years.
@@ -169,7 +169,7 @@ AI 서비스 구독의 잔여 크레딧과 초기화일을 보여 주는 윈도�
 
 ## 한계
 
-- Higgsfield: 월 제공량과 초기화 시각은 거래 내역에서 얻습니다. 이름에 "Subscription"이 들어간 지급 기록을 구독 지급으로 봅니다. 요금제나 언어에 따라 이름이 다를 수 있습니다. 최근 거래 500건까지만 찾습니다. 찾지 못하면 카드에 "초기화일 미상"이 나오고 값을 직접 입력할 수 있습니다.
+- Higgsfield: 월 제공량과 초기화 시각은 거래 내역에서 얻습니다. 이름에 "Subscription"이 들어간 지급 기록을 구독 지급으로 봅니다. 요금제나 언어에 따라 이름이 다를 수 있습니다. 가장 최근의 지급 기록까지 거슬러 찾습니다(40일 전까지 · 한 번에 최대 60회 조회 · 6,000건). 다 찾지 못하면 다음 시도(하루 뒤)에 멈춘 곳부터 이어서 찾습니다. 찾는 동안에도 카드에 잔여량을 먼저 표시하고 "지급 기록을 찾는 중"을 보여 줍니다. 한 번 찾은 지급 기록은 다시 로그인해도 유지합니다. 찾지 못하면 카드에 "월 제공량 미상"과 그 서비스의 설정으로 가는 링크가 나오고, 설정에서 값을 직접 입력할 수 있습니다.
 - Runway는 결제 기준일을 알려 주지 않습니다. 앱이 실행 중일 때 요금제 크레딧이 월 제공량의 90% 이상으로 다시 채워지는 것을 확인하거나(두 조회의 간격 48시간 이하) 날짜를 직접 입력하기 전에는 초기화일이 미상입니다. 직접 입력한 날짜는 00:00 UTC로 계산합니다.
 - Runway는 갱신 토큰을 주지 않아 약 30일마다 다시 로그인해야 합니다.
 - Higgsfield는 갱신 토큰으로 로그인을 유지합니다. 서버는 갱신할 때마다 갱신 토큰을 새것으로 바꿉니다. 갱신 요청이 서버에 닿았는데 응답을 받지 못한 경우(절전 · 네트워크 끊김) 이전 토큰을 다시 보내면 로그인 전체가 무효가 됩니다. 버전 0.3은 이런 갱신을 몇 초 안에 다시 시도하고, 갱신을 한 번에 하나만 실행하며, 새 토큰을 다음 요청보다 먼저 저장합니다. 그래도 서버가 거부하면 카드에서 다시 로그인하라고 표시합니다. 갱신 토큰 자체의 수명은 몇 년입니다.

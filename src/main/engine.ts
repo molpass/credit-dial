@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { dueAlerts } from '../core/alerts';
 import { basis, effectiveLimit, effectiveReset, remainingRatio, toCard, type Learned, type ProviderState, type Sourced } from '../core/cards';
-import { needsCycleFetch, observedReset } from '../core/cycle';
+import { CYCLE_RETRY_MS, needsCycleFetch, observedReset } from '../core/cycle';
 import { lastReset, pendingGrant } from '../core/pending';
 import { daysUntil } from '../core/reset';
 import { normalizeSettings } from '../core/settings';
@@ -33,11 +33,16 @@ export interface AlertEvent {
 export interface EngineOptions {
   /** A service went from working to "login required". Called once until it works again. */
   onLoginRequired?: (providerName: string) => void;
+  /** Version of the running app. A search that found nothing in another version runs again. */
+  appVersion?: string;
+  /** Wait between the calls of a record search (tests). */
+  cycleSleep?: (ms: number) => Promise<void>;
 }
 
 interface Persisted {
   sent: Record<string, number>;
-  last: Record<string, { usage: Usage; fetchedAt: number; learned?: Learned }>;
+  /** Without usage after a new login: only what was learned from the records is kept. */
+  last: Record<string, { usage?: Usage; fetchedAt?: number; learned?: Learned }>;
 }
 
 function readJson(file: string): unknown {
@@ -79,6 +84,10 @@ export class Engine {
   /** The providers of the pass in flight; undefined while it covers all of them. */
   private runningOnly?: Set<string>;
   private retries = new Map<string, { count: number; timer?: NodeJS.Timeout }>();
+  /** Record searches in flight, one per provider. They run beside the queries, not inside them. */
+  private searching = new Map<string, Promise<void>>();
+  private appVersion?: string;
+  private cycleSleep?: (ms: number) => Promise<void>;
   private diagnostics: DiagnosticLog;
   private onLoginRequired: (providerName: string) => void;
   /** Nothing was ever set up on this computer: no settings file and no key or login. */
@@ -93,6 +102,8 @@ export class Engine {
     options: EngineOptions = {},
   ) {
     this.onLoginRequired = options.onLoginRequired ?? (() => undefined);
+    this.appVersion = options.appVersion;
+    this.cycleSleep = options.cycleSleep;
     this.diagnostics = new DiagnosticLog(dir);
     this.settingsFile = path.join(dir, 'settings.json');
     this.stateFile = path.join(dir, 'state.json');
@@ -138,6 +149,8 @@ export class Engine {
         state.usage && state.fetchedAt !== undefined
           ? pendingGrant(p, this.settings.providers[p.id], state.usage, state.learned, now, state.fetchedAt)
           : undefined;
+      card.cycleSearching = this.searching.has(p.id) || undefined;
+      card.cycleUnsure = (state.learned?.cycleUnsure && state.learned.cycle !== undefined) || undefined;
       return card;
     });
   }
@@ -183,11 +196,14 @@ export class Engine {
     this.forget(id);
   }
 
-  /** Removes the API key or logs out. */
-  clearSecret(id: string): void {
+  /**
+   * Removes the API key or logs out. What the app learned from the records (allowance, reset) stays
+   * unless `everything`: the user removed the service from the list together with its key or login.
+   */
+  clearSecret(id: string, everything = false): void {
     this.secrets.delete(`key.${id}`);
     this.sessions.get(id)?.logout();
-    this.forget(id);
+    this.forget(id, everything);
   }
 
   async login(id: string): Promise<void> {
@@ -202,9 +218,14 @@ export class Engine {
    * The key or login of a provider changed, so it may be another account: drop the last values
    * and the record of sent alerts, which belong to the previous account.
    */
-  private forget(id: string): void {
+  private forget(id: string, everything = false): void {
     this.cancelRetry(id);
-    this.states.set(id, { loading: false });
+    // The grant found in the records is kept: a new login is usually the same account, and a search
+    // through thousands of records is slow. Another account shows itself by a newer grant, another
+    // plan or a balance above twice the allowance, and is searched for again (startSearch).
+    const learned = everything ? undefined : this.states.get(id)?.learned;
+    const kept: Learned | undefined = learned?.cycle ? { cycle: learned.cycle, cycleCheckedAt: learned.cycleCheckedAt, cycleVersion: learned.cycleVersion } : undefined;
+    this.states.set(id, { loading: false, learned: kept });
     for (const key of Object.keys(this.sent)) if (key.startsWith(`${id}:`)) delete this.sent[key];
     this.persist();
     this.onChange(this.cards());
@@ -285,15 +306,7 @@ export class Engine {
       const now = Date.now();
       const learned: Learned = { ...state.learned };
       const before = state.usage ? basis(state.usage) : undefined;
-      if (p.fetchCycle && needsCycleFetch(learned, before, basis(usage), now)) {
-        try {
-          // Finding nothing keeps what is stored: the records may simply be further back.
-          learned.cycle = (await p.fetchCycle(ctx, learned.cycle)) ?? learned.cycle;
-          learned.cycleCheckedAt = now;
-        } catch {
-          // The balance is still good. The records are tried again on a later check.
-        }
-      }
+      const searchFor = p.fetchCycle ? this.searchReason(learned, state.usage, usage, before, now) : undefined;
       // The key or login changed while this query was running: the answer is the old account's.
       if (this.states.get(p.id) !== state) return;
       if (p.observeReset && before !== undefined && state.fetchedAt !== undefined) {
@@ -314,6 +327,7 @@ export class Engine {
       this.cancelRetry(p.id);
       delete this.sent[`${p.id}:loginRequired`];
       this.checkAlerts(p, usage, learned, now);
+      if (searchFor) this.startSearch(p, ctx, searchFor === 'unsure');
     } catch (err) {
       // The previous usage and its time stay, so the card can still show the last known values.
       if (this.states.get(p.id) !== state) return;
@@ -328,6 +342,58 @@ export class Engine {
       state.loading = false;
       this.onChange(this.cards());
     }
+  }
+
+  /**
+   * Whether to search the records for the allowance and the reset, and why. 'unsure': the stored
+   * grant may belong to another account (another plan, or a balance above twice the allowance).
+   */
+  private searchReason(learned: Learned, prev: Usage | undefined, usage: Usage, before: number | undefined, now: number): 'due' | 'unsure' | undefined {
+    const quota = learned.cycle?.quota;
+    const otherPlan = prev?.plan !== undefined && usage.plan !== undefined && prev.plan !== usage.plan;
+    const tooMuch = quota !== undefined && basis(usage) > 2 * quota;
+    const recent = learned.cycleCheckedAt !== undefined && now - learned.cycleCheckedAt < CYCLE_RETRY_MS;
+    if (learned.cycle && (otherPlan || (tooMuch && !(learned.cycleUnsure && recent)))) return 'unsure';
+    // Nothing found by another version of the app (0.3.0 read only 500 records): search again now.
+    if (!learned.cycle && learned.cycleVersion !== this.appVersion) return 'due';
+    return needsCycleFetch(learned, before, basis(usage), now) ? 'due' : undefined;
+  }
+
+  /**
+   * Searches the records in the background: the card shows the balance at once and the allowance
+   * when the search ends. One search per provider at a time.
+   */
+  private startSearch(p: Provider, ctx: FetchContext, unsure: boolean): void {
+    if (this.searching.has(p.id)) return;
+    const startState = this.states.get(p.id)!;
+    const learned = startState.learned ?? {};
+    const known = learned.cycle;
+    const hint = learned.observedAt !== undefined && learned.observedAt > (known?.anchorAt ?? -Infinity) ? learned.observedAt : undefined;
+    const run = (async () => {
+      try {
+        const found = await p.fetchCycle!(ctx, { now: Date.now(), known, resume: learned.cycleResume, hint, sleep: this.cycleSleep });
+        const state = this.states.get(p.id)!;
+        // Removed from the list with its login meanwhile: nothing to keep.
+        if (state !== startState && state.learned === undefined) return;
+        const newer = found.cycle !== undefined && found.cycle !== known;
+        state.learned = {
+          ...state.learned,
+          // Finding nothing keeps what is stored: the records may simply be further back.
+          cycle: found.cycle ?? state.learned?.cycle,
+          cycleCheckedAt: Date.now(),
+          cycleVersion: this.appVersion,
+          cycleResume: found.resume,
+          cycleUnsure: unsure && !newer ? true : undefined,
+        };
+        this.persist();
+      } catch {
+        // The balance is still shown. The records are tried again on a later check.
+      } finally {
+        this.searching.delete(p.id);
+        this.onChange(this.cards());
+      }
+    })();
+    this.searching.set(p.id, run);
   }
 
   /** 1, 5 and 15 minutes after the first, second and third temporary failure in a row; then the usual schedule. */
@@ -396,6 +462,7 @@ export class Engine {
     const last: Persisted['last'] = {};
     for (const [id, s] of this.states) {
       if (s.usage && s.fetchedAt !== undefined) last[id] = { usage: s.usage, fetchedAt: s.fetchedAt, learned: s.learned };
+      else if (s.learned?.cycle) last[id] = { learned: s.learned };
     }
     const data: Persisted = { sent: this.sent, last };
     fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });

@@ -112,12 +112,31 @@ function renderCard(card: CardView, now: number): HTMLElement {
   const bottom = el('div', 'row small');
   const footer = prepaid ? 'none' : footerKind(card);
   const left =
-    footer === 'reset' ? resetText(card.resetAt!, now) : footer === 'quotaUnknown' ? s.quotaUnknown : footer === 'resetUnknown' ? s.resetUnknown : '';
+    footer === 'reset'
+      ? resetText(card.resetAt!, now)
+      : footer === 'quotaUnknown'
+        ? card.cycleSearching
+          ? s.cycleSearching
+          : s.quotaUnknown
+        : footer === 'resetUnknown'
+          ? s.resetUnknown
+          : '';
   bottom.append(el('span', undefined, left), el('span', undefined, updatedText(card)));
   root.append(bottom);
 
+  if (footer === 'quotaUnknown' && !card.cycleSearching) {
+    // Nothing found in the records: the values can be typed in that service's settings.
+    const hint = el('div', 'small');
+    const link = el('button', 'link small', s.quotaHintLink) as HTMLButtonElement;
+    link.type = 'button';
+    link.dataset.settings = card.id;
+    link.addEventListener('click', () => void api.openSettings(card.id));
+    hint.append(`${s.quotaHint} `, link);
+    root.append(hint);
+  }
+
   const sources = sourceText(card, s);
-  if (sources) root.append(el('div', 'small source', sources));
+  if (sources) root.append(el('div', 'small source', card.cycleUnsure ? `${sources} (${s.cycleUnsure})` : sources));
 
   if (card.pendingGrant) root.append(el('div', 'small notice', card.pendingGrant === 'waiting' ? s.pendingWaiting : s.pendingCheck));
 

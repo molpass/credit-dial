@@ -13,7 +13,7 @@ import { providers } from '../src/providers';
 import { firecrawl } from '../src/providers/firecrawl';
 import { cycleFromGrants, higgsfield, parseTransactions, subscriptionGrants } from '../src/providers/higgsfield';
 import { runway } from '../src/providers/runway';
-import type { FetchContext, McpToolResult } from '../src/providers/types';
+import type { Cycle, FetchContext, McpToolResult } from '../src/providers/types';
 import { movedOrder, pageOf, sourceText } from '../src/renderer/format';
 
 const DAY = 86_400_000;
@@ -83,27 +83,31 @@ describe('Higgsfield subscription grants', () => {
     return { ctx, calls };
   };
 
-  it('stops after 5 pages of 100 when no grant is found', async () => {
+  // CD-V031: no longer stops after 5 pages; reads on to the end of the list or 40 days back.
+  const now = t('2026-12-21T00:00:00Z');
+  const cycleOf = async (ctx: FetchContext, known?: Cycle) => (await higgsfield.fetchCycle!(ctx, { now, known, sleep: () => Promise.resolve() })).cycle;
+
+  it('reads every page of 100 to the end of the list when no grant is found', async () => {
     const { ctx, calls } = pager(Array.from({ length: 9 }, () => [spend('2026-12-01T00:00:00Z')]));
-    expect(await higgsfield.fetchCycle!(ctx)).toBeUndefined();
-    expect(calls).toHaveLength(5);
+    expect(await cycleOf(ctx)).toBeUndefined();
+    expect(calls).toHaveLength(9);
     expect(calls[0]).toEqual({ size: 100 });
     expect(calls[1]).toEqual({ size: 100, cursor: 100 });
   });
 
   it('stops as soon as two grants are found, or the list ends', async () => {
     const two = pager([[grant('2026-12-08T00:00:00Z')], [grant('2026-11-08T00:00:00Z')], [spend('2026-10-01T00:00:00Z')]]);
-    expect((await higgsfield.fetchCycle!(two.ctx))?.periodMs).toBe(30 * DAY);
+    expect((await cycleOf(two.ctx))?.periodMs).toBe(30 * DAY);
     expect(two.calls).toHaveLength(2);
     const one = pager([[grant('2026-12-08T00:00:00Z')]]);
-    expect(await higgsfield.fetchCycle!(one.ctx)).toEqual({ quota: 3000, anchorAt: t('2026-12-08T00:00:00Z'), periodMs: 30 * DAY });
+    expect(await cycleOf(one.ctx)).toEqual({ quota: 3000, anchorAt: t('2026-12-08T00:00:00Z'), periodMs: 30 * DAY });
     expect(one.calls).toHaveLength(1);
   });
 
   it('reads one page when the newest grant is the stored one', async () => {
     const known = { quota: 3000, anchorAt: t('2026-12-08T00:00:00Z'), periodMs: 31 * DAY };
     const { ctx, calls } = pager([[grant('2026-12-08T00:00:00Z')], [spend('2026-11-30T00:00:00Z')], [grant('2026-11-07T00:00:00Z')]]);
-    expect(await higgsfield.fetchCycle!(ctx, known)).toBe(known);
+    expect(await cycleOf(ctx, known)).toBe(known);
     expect(calls).toHaveLength(1);
   });
 
@@ -112,7 +116,7 @@ describe('Higgsfield subscription grants', () => {
     // The stored grant has scrolled off the first page; the second page is already older than it.
     const pages = [[spend('2026-12-20T00:00:00Z')], [spend('2026-12-07T00:00:00Z')], [grant('2026-11-08T00:00:00Z')]];
     const { ctx, calls } = pager(pages);
-    expect(await higgsfield.fetchCycle!(ctx, known)).toBe(known);
+    expect(await cycleOf(ctx, known)).toBe(known);
     expect(calls).toHaveLength(2);
   });
 
@@ -126,7 +130,7 @@ describe('Higgsfield subscription grants', () => {
       },
     };
     await higgsfield.fetchRaw(ctx);
-    await higgsfield.fetchCycle!(ctx);
+    await cycleOf(ctx);
     expect(names).toEqual(['balance', 'transactions']);
   });
 });

@@ -359,7 +359,7 @@ export class McpSession {
   }
 
   private newClient(): Client {
-    return new Client({ name: 'credit-dial', version: '0.3.0' });
+    return new Client({ name: 'credit-dial', version: '0.3.1' });
   }
 
   private async discover(): Promise<NonNullable<McpSession['discovery']>> {
